@@ -540,8 +540,8 @@ The form asks for:
   sound as an announcement; whether it then goes back to what it was playing is
   up to the speaker's own integration.
 
-Measured on Home Assistant 2026.11.3 with a VTO2000A and a Sonos Arc: three
-plays three seconds apart were heard three times. Other speakers have not been
+Measured on Home Assistant 2026.11.3 with a VTO2000A and a Sonos Arc: five
+plays three seconds apart were heard five times. Other speakers have not been
 tried. It does not change what an indoor monitor plays; see the ring tone and
 ring volume controls under [Indoor monitors](#indoor-monitors-vth) for that.
 

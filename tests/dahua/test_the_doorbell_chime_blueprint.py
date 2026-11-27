@@ -7,8 +7,8 @@ a README link that points at a path the file is not at.
 
 Asked for by an owner who wanted to choose which speakers ring when the door
 station's button is pressed. Measured on Home Assistant 2026.11.3 with a
-VTO2000A's Button Pressed sensor and a Sonos Arc: three plays, three seconds
-apart, heard three times.
+VTO2000A's Button Pressed sensor and a Sonos Arc: five plays, three seconds
+apart, heard five times.
 """
 
 import pathlib
