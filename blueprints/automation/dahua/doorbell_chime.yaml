@@ -1,0 +1,96 @@
+blueprint:
+  name: Doorbell chime on speakers (Dahua)
+  description: >-
+    Plays a sound on the speakers you choose when a Dahua doorbell's button is
+    pressed.
+
+
+    Pick the doorbell's **Button Pressed** sensor, one or more speakers, and
+    the sound. The sound is a media ID or a URL the speakers can reach, for
+    example a file in Home Assistant's local media folder:
+    `media-source://media_source/local/doorbell_chime.wav`.
+
+
+    With **Play as an announcement** on, the speaker is asked to treat the
+    sound as an announcement. Whether it then goes back to what it was playing
+    is up to the speaker's own integration.
+  domain: automation
+  homeassistant:
+    min_version: 2026.8.0
+  input:
+    doorbell:
+      name: Doorbell button
+      description: The doorbell's Button Pressed binary sensor.
+      selector:
+        entity:
+          filter:
+            - integration: dahua
+              domain: binary_sensor
+    speakers:
+      name: Speakers
+      description: One or more media players to play the sound on.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: media_player
+    sound:
+      name: Sound
+      description: A media ID or URL the speakers can play.
+      selector:
+        text:
+    repeat_count:
+      name: Times to play
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 5
+          step: 1
+          mode: slider
+    gap:
+      name: Seconds between plays
+      description: >-
+        From the start of one play to the start of the next. Make it a little
+        longer than the sound. Only matters when it plays more than once.
+      default: 3
+      selector:
+        number:
+          min: 1
+          max: 30
+          step: 0.5
+          unit_of_measurement: s
+    announce:
+      name: Play as an announcement
+      default: true
+      selector:
+        boolean:
+
+mode: single
+max_exceeded: silent
+
+variables:
+  times: !input repeat_count
+
+triggers:
+  - trigger: state
+    entity_id: !input doorbell
+    to: "on"
+
+actions:
+  - repeat:
+      count: "{{ times | int(1) }}"
+      sequence:
+        - action: media_player.play_media
+          target:
+            entity_id: !input speakers
+          data:
+            media_content_id: !input sound
+            media_content_type: music
+            announce: !input announce
+        - if:
+            - condition: template
+              value_template: "{{ not repeat.last }}"
+          then:
+            - delay:
+                seconds: !input gap
