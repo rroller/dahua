@@ -42,11 +42,13 @@ def _clean(monkeypatch):
     monkeypatch.setattr(dahua.ir, "async_delete_issue", lambda *a, **k: None)
     dahua._HOST_FAILURES.clear()
     host_module._HOST_AUTH_BUDGET_EXHAUSTIONS.clear()
+    host_module._HOST_AUTH_BUDGET_EXHAUSTED_MARK.clear()
     client_module._CREDENTIALS_ACCEPTED.clear()
     client_module._CREDENTIALS_REFUSED.clear()
     yield
     dahua._HOST_FAILURES.clear()
     host_module._HOST_AUTH_BUDGET_EXHAUSTIONS.clear()
+    host_module._HOST_AUTH_BUDGET_EXHAUSTED_MARK.clear()
     client_module._CREDENTIALS_ACCEPTED.clear()
     client_module._CREDENTIALS_REFUSED.clear()
 
@@ -376,18 +378,63 @@ async def test_it_starts_again_after_that_once_its_own_account_is_let_in(
     assert run.events == ["action=Start;index=1"]
 
 
-async def test_its_own_account_clearing_it_during_the_sleep_is_not_the_evidence(
+# --- its own account recovering while the loop slept (rroller's second review) -------
+
+
+async def test_its_own_account_recovering_during_the_sleep_does_not_pause_it(
     monkeypatch,
 ):
-    """An acceptance inside the same sleep cannot be ordered against the
-    spending by a loop that was asleep for both, so it waits for one it can
-    see: the next request the owner's account has answered."""
-    run = _Run(monkeypatch, [_refused(), set(), set()])
+    """The opposite case. The budget is spent and then this poll's own account
+    is accepted, both inside one sleep. The camera has recovered, and a mark
+    taken on waking was newer than that acceptance: no motion request was ever
+    sent again. The mark is the one taken when the budget was spent."""
+    run = _Run(monkeypatch, [_refused(), {1}, {1}])
 
     def _world(n):
         if n == 1:
             _spend_the_budget("the entry")
             _let_in(run.camera)
+
+    run.on_sleep = _world
+    await run.go()
+
+    assert run.camera.asked == 3
+    assert run.sleeps == [4, 2, 2], "no wait at all: it had already been let in"
+    assert run.events == ["action=Start;index=1"]
+
+
+async def test_recovering_during_the_sleep_is_not_reported_as_a_pause(
+    monkeypatch, caplog
+):
+    run = _Run(monkeypatch, [set(), set()])
+
+    def _world(n):
+        if n == 1:
+            _spend_the_budget("the entry")
+            _let_in(run.camera)
+
+    run.on_sleep = _world
+    with caplog.at_level("INFO"):
+        await run.go()
+
+    assert "paused" not in caplog.text
+    assert "resuming" not in caplog.text
+
+
+async def test_an_acceptance_from_before_the_spending_still_does_not_count(
+    monkeypatch,
+):
+    """The other half of the same sleep: accepted first, then the budget
+    spent, then the address cleared by another account. The acceptance is
+    older than the spending and the poll waits for a newer one."""
+    run = _Run(monkeypatch, [_refused(), set(), set()])
+    other = _Camera([], username="viewer")
+
+    def _world(n):
+        if n == 1:
+            note_credentials_accepted(run.camera)
+            _spend_the_budget("the entry")
+            _let_in(other)
         if n == 3:
             _let_in(run.camera)
 
@@ -395,6 +442,61 @@ async def test_its_own_account_clearing_it_during_the_sleep_is_not_the_evidence(
     await run.go()
 
     assert run.sleeps == [4, RECHECK, RECHECK, 2, 2]
+
+
+async def test_a_refusal_after_the_recovery_puts_it_back_to_waiting(monkeypatch):
+    """Accepted during the sleep and then refused again during the same sleep:
+    the last word on this account is a refusal."""
+    run = _Run(monkeypatch, [_refused()] + [set()] * 5)
+
+    def _world(n):
+        if n == 1:
+            _spend_the_budget("the entry")
+            _let_in(run.camera)
+            client_module.note_credentials_refused(run.camera)
+
+    run.on_sleep = _world
+    await run.go()
+
+    assert run.camera.asked == 1
+    assert set(run.sleeps[1:]) == {RECHECK}
+
+
+async def test_a_second_spending_during_the_wait_moves_the_mark(monkeypatch):
+    """Paused, then let in, then the budget spent again and cleared by another
+    account, all before the wait looked. The acceptance is older than the
+    second spending."""
+    run = _Run(monkeypatch, [set()] * 5)
+    other = _Camera([], username="viewer")
+
+    def _world(n):
+        if n == 1:
+            _spend_the_budget("the entry")
+            _let_in(other)
+        if n == 2:
+            _let_in(run.camera)
+            _spend_the_budget("the entry")
+            _let_in(other)
+
+    run.on_sleep = _world
+    await run.go()
+
+    assert run.camera.asked == 1
+    assert set(run.sleeps[1:]) == {RECHECK}
+
+
+def test_the_mark_is_taken_when_the_budget_is_spent_and_not_before():
+    for _ in range(MAX_AUTH_REFUSALS - 1):
+        async_record_host_auth_refusal(ADDRESS, "the entry")
+    assert host_module.host_auth_budget_exhausted_mark(ADDRESS) is None
+
+    note_credentials_accepted(_Camera([]))
+    async_record_host_auth_refusal(ADDRESS, "the entry")
+
+    assert (
+        host_module.host_auth_budget_exhausted_mark(ADDRESS)
+        == client_module.credentials_acceptance_mark()
+    )
 
 
 async def test_a_budget_spent_twice_is_two_pauses(monkeypatch):

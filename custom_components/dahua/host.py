@@ -377,6 +377,16 @@ _HOST_FAILURES: dict = {}
 # missed that way.
 _HOST_AUTH_BUDGET_EXHAUSTIONS: dict = {}
 
+# Where the count of accepted requests stood (`credentials_acceptance_mark`)
+# the last time each address's budget was spent. Taken at the transition
+# itself, because a reader that was asleep cannot take it afterwards: a mark
+# sampled on waking is newer than an acceptance that came during the same
+# sleep, so the account that had already recovered was told to keep waiting
+# (rroller's second review of #1251). With the mark taken here, "accepted
+# since the budget was spent" can be answered by anyone, whenever they look,
+# and an acceptance from before the spending still does not count.
+_HOST_AUTH_BUDGET_EXHAUSTED_MARK: dict = {}
+
 # Which (device, channel) pairs have already had a capability refusal reported, so a
 # recorder that refuses on every poll produces one warning rather than one per poll. It
 # refused 949 times in nine hours here, each one a WARNING, which buries everything else.
@@ -705,6 +715,17 @@ def host_auth_budget_exhaustions(address: str) -> int:
 
 
 @callback
+def host_auth_budget_exhausted_mark(address: str) -> int | None:
+    """The acceptance mark at the moment this host's budget was last spent.
+
+    None for a host whose budget never has been. Hand it to
+    `credentials_accepted_since` to ask whether an account has been let in
+    since then.
+    """
+    return _HOST_AUTH_BUDGET_EXHAUSTED_MARK.get(normalize_address(address))
+
+
+@callback
 def async_record_host_auth_refusal(address: str, source: str = "") -> int:
     """Note that this host refused the credentials, and say how often it has.
 
@@ -748,6 +769,7 @@ def async_record_host_auth_refusal(address: str, source: str = "") -> int:
         _HOST_AUTH_BUDGET_EXHAUSTIONS[address] = (
             _HOST_AUTH_BUDGET_EXHAUSTIONS.get(address, 0) + 1
         )
+        _HOST_AUTH_BUDGET_EXHAUSTED_MARK[address] = credentials_acceptance_mark()
     return state["auth_refusals"]
 
 
@@ -1521,28 +1543,38 @@ class DahuaHostEventStream:
                     "Code={0};action=Stop;index={1}\r\n".format(code, channel).encode()
                 )
 
-    async def _async_motion_poll_waits_for_credentials(self) -> None:
-        """Send nothing from the motion poll until its account is let in again.
+    def _motion_poll_has_been_let_in(self) -> bool:
+        """Whether the motion poll may send again. Reads dictionaries only.
 
         The same test the event stream waits on, and for the same reason
         (#729, #1241): once this host has refused credentials to its budget,
         every further signed request renews the lock the device put on this
         address. So the host's count must be clear and the device must have
-        accepted the credentials this poll signs with, since the wait began.
+        accepted the credentials this poll signs with, since the budget was
+        last spent.
 
-        A mark of its own rather than the stream's `_refused_since`: the two
-        tasks start and stop independently, and one finishing its wait must
-        not end the other's.
+        Since it was **spent**, not since this loop noticed. The loop sleeps
+        for up to a minute, and an account that recovered inside that sleep
+        was accepted before the loop woke: measured against a mark taken on
+        waking, the recovery was too old to count and the poll stayed paused
+        on a camera that was answering (rroller's second review of #1251).
+        The mark is the one `async_record_host_auth_refusal` took at the
+        transition, read again each time so that a budget spent a second time
+        during the wait moves it.
         """
-        mark = credentials_acceptance_mark()
-        while True:
-            owner = self._owner
-            if (
-                not host_auth_budget_exhausted(self._address)
-                and owner is not None
-                and credentials_accepted_since(getattr(owner, "client", None), mark)
-            ):
-                return
+        if host_auth_budget_exhausted(self._address):
+            return False
+        mark = host_auth_budget_exhausted_mark(self._address)
+        if mark is None:
+            return True
+        owner = self._owner
+        return owner is not None and credentials_accepted_since(
+            getattr(owner, "client", None), mark
+        )
+
+    async def _async_motion_poll_waits_for_credentials(self) -> None:
+        """Send nothing from the motion poll until its account is let in again."""
+        while not self._motion_poll_has_been_let_in():
             await asyncio.sleep(EVENT_STREAM_AUTH_RECHECK_SECONDS)
 
     async def _async_poll_video_motion(self) -> None:
@@ -1567,6 +1599,9 @@ class DahuaHostEventStream:
           budget spent and cleared inside one sleep is found by counting how
           often it has been spent, not by asking whether it is (rroller's
           review of #1251).
+        - Unless this poll's own account has been accepted since that
+          spending, which is the recovery and not a reason to wait. Then it
+          carries on without a pause.
 
         It never adds to that budget itself. The budget decides when Home
         Assistant asks for new credentials, and a recorder briefly refusing
@@ -1582,14 +1617,17 @@ class DahuaHostEventStream:
                 host_auth_budget_exhausted(self._address)
                 or host_auth_budget_exhaustions(self._address) != exhaustions_seen
             ):
-                _LOGGER.warning(
-                    "VideoMotion state polling for %s paused: the device is "
-                    "refusing these credentials. It will start again once the "
-                    "device accepts them",
-                    self._address,
-                )
-                await self._async_motion_poll_waits_for_credentials()
-                _LOGGER.info("VideoMotion state polling for %s resuming", self._address)
+                if not self._motion_poll_has_been_let_in():
+                    _LOGGER.warning(
+                        "VideoMotion state polling for %s paused: the device is "
+                        "refusing these credentials. It will start again once "
+                        "the device accepts them",
+                        self._address,
+                    )
+                    await self._async_motion_poll_waits_for_credentials()
+                    _LOGGER.info(
+                        "VideoMotion state polling for %s resuming", self._address
+                    )
                 failures = 0
                 exhaustions_seen = host_auth_budget_exhaustions(self._address)
             started = time.monotonic()

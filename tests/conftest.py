@@ -109,9 +109,11 @@ def _clear_host_failures():
 
     dahua_module._HOST_FAILURES.clear()
     host_module._HOST_AUTH_BUDGET_EXHAUSTIONS.clear()
+    host_module._HOST_AUTH_BUDGET_EXHAUSTED_MARK.clear()
     yield
     dahua_module._HOST_FAILURES.clear()
     host_module._HOST_AUTH_BUDGET_EXHAUSTIONS.clear()
+    host_module._HOST_AUTH_BUDGET_EXHAUSTED_MARK.clear()
 
 
 @pytest.fixture(autouse=True)
