@@ -650,7 +650,7 @@ async def test_creating_the_entry_carries_every_channel():
     flow._found_channels = {1: "BACKYARD"}
     flow._extra_channels = [1]
     passed = {}
-    flow.async_create_entry = lambda title, data, subentries=None: passed.update(
+    flow.async_create_entry = lambda title, data, subentries=None, **_: passed.update(
         subentries=subentries
     )
 
