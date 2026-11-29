@@ -73,6 +73,7 @@ from .const import (
     DOMAIN,
     MIN_SCAN_INTERVAL,
     PLATFORMS,
+    REPOSITORY_URL,
 )
 
 """
@@ -1226,6 +1227,10 @@ class DahuaFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                     title=self.init_info["name"],
                     data=self.init_info,
                     subentries=self._channel_subentries(),
+                    # The closing dialog is the one place this integration asks
+                    # for anything back: once, after the device was added, and
+                    # never as a notification. `config.create_entry.default`.
+                    description_placeholders={"repository_url": REPOSITORY_URL},
                 )
 
         return await self._show_config_form_name(user_input or self.init_info)

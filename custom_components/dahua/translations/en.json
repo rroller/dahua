@@ -95,6 +95,9 @@
             "http_service_off": "The device is switched on and answering Dahua's own protocol, but nothing is serving HTTP on that port, so the integration cannot reach its API. Its web service is most likely switched off: turn on HTTP and CGI under System, then Security or Safety, then System Service.",
             "unknown": "Could not add the camera. The Home Assistant log has the reason."
         },
+        "create_entry": {
+            "default": "The device is added.\n\nIf this integration is useful to you, a \u2b50 on [GitHub]({repository_url}) helps other people find it."
+        },
         "abort": {
             "single_instance_allowed": "Only a single instance is allowed.",
             "already_configured": "That camera and channel are already added. To change its address or port use Configure on the existing entry, and to change its password use re-authentication, rather than adding it again.",

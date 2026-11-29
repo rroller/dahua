@@ -6,6 +6,9 @@ DOMAIN = "dahua"
 DOMAIN_DATA = f"{DOMAIN}_data"
 ATTRIBUTION = "Data provided by https://ronnieroller.com"
 ISSUE_URL = "https://github.com/rroller/dahua/issues"
+# Handed to the add dialog's closing message as a placeholder: hassfest
+# refuses a URL written into a translation string.
+REPOSITORY_URL = "https://github.com/rroller/dahua"
 
 # Icons - https://materialdesignicons.com/
 
