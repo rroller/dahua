@@ -498,6 +498,12 @@ Measured on a DHI-VTO2311R-WP with Home Assistant 2026.11.0 (#1162).
   A headset, or muting the incoming audio while talking, avoids it.
 - **The option *Don't open the two-way audio channel when streaming*** removes the
   talk button, because go2rtc is then told not to open the backchannel.
+- **A camera entity whose *Orientation* is set has no talk button.** With anything
+  but "No transform" in the entity's settings, Home Assistant plays the stream
+  through ffmpeg to turn the picture, and the talk-back track does not survive
+  that: the button was shown and nothing reached the camera (#1254, measured on a
+  DH-IPC-HDW3849H-AS-PV). To talk and have the picture turned, leave Orientation
+  at "No transform" and use the camera's own **Image rotation** where it has one.
 - **A directly connected camera declares it when it says it has an audio output**
   (`devAudioOutput.cgi?action=getCollect` answering 1 or more), asked once at
   setup. On a DH-IPC-HDW3549H-AS-PV, which has a speaker, that answer is 1 and the
