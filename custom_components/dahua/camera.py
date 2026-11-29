@@ -727,7 +727,46 @@ def rtsp_stream_source(url: str, disable_backchannel: bool) -> str:
     return url
 
 
-def two_way_audio_supported(can_be_talked_to: bool, disable_backchannel: bool) -> bool:
+# Where Home Assistant keeps a camera entity's Orientation: the entity
+# registry's options, under the camera integration's own name. 1 is "No
+# transform" (`homeassistant.components.stream.Orientation`, which follows the
+# EXIF orientation tags, so the numbers are not Home Assistant's to change).
+CAMERA_OPTIONS = "camera"
+ORIENTATION_OPTION = "orientation"
+NO_TRANSFORM = 1
+
+
+def stream_is_transformed(registry_entry) -> bool:
+    """Whether Home Assistant rotates, mirrors or flips this camera's stream.
+
+    Set per camera entity, under the entity's settings. With anything but "No
+    transform", Home Assistant's go2rtc integration stops handing go2rtc the
+    camera's RTSP address and hands it an ffmpeg source built from it:
+
+        ffmpeg:rtsp://...#video=h264#audio=copy#rotate=90
+
+    The talk-back track belongs to the RTSP session with the camera, and an
+    ffmpeg source has none. @mrhteriyaki measured it in #1254 on a
+    DH-IPC-HDW3849H-AS-PV: the button was shown, the browser sent its
+    microphone, and go2rtc had nowhere to forward it.
+
+    An entity not in the registry yet, or one with no such option, is not
+    transformed. A value that cannot be read as a number is treated as a
+    transform: it is not the one value known to leave the stream alone.
+    """
+    options = getattr(registry_entry, "options", None) or {}
+    orientation = (options.get(CAMERA_OPTIONS) or {}).get(ORIENTATION_OPTION)
+    if orientation is None:
+        return False
+    try:
+        return int(orientation) != NO_TRANSFORM
+    except (TypeError, ValueError):
+        return True
+
+
+def two_way_audio_supported(
+    can_be_talked_to: bool, disable_backchannel: bool, transformed: bool = False
+) -> bool:
     """Whether Home Assistant may offer talking through this stream (#1162).
 
     Home Assistant 2026.11 sends the browser's microphone over WebRTC to its
@@ -738,8 +777,12 @@ def two_way_audio_supported(can_be_talked_to: bool, disable_backchannel: bool) -
     Which devices those are is the coordinator's `supports_talking`: a
     doorbell, or a directly connected camera that says it has an audio output
     (#177).
+
+    And not while Home Assistant transforms the stream, which takes the
+    backchannel away as surely as the option does: see `stream_is_transformed`
+    (#1254).
     """
-    return bool(can_be_talked_to) and not disable_backchannel
+    return bool(can_be_talked_to) and not disable_backchannel and not transformed
 
 
 class DahuaCamera(DahuaBaseEntity, Camera):
@@ -831,6 +874,11 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         the button has to turn up on the stream that already exists (#177).
         Home Assistant reads the capability each time the stream is opened.
 
+        And when the entity joins Home Assistant and whenever its registry
+        entry changes, because that is where the Orientation lives (#1254).
+        At build there is no registry entry yet, so the first answer cannot
+        know about a rotation.
+
         Assigned only when it changed, because assigning is what makes Home
         Assistant drop the value it holds.
         """
@@ -841,10 +889,24 @@ class DahuaCamera(DahuaBaseEntity, Camera):
             two_way_audio=two_way_audio_supported(
                 supports_talking is not None and supports_talking(),
                 self._disable_backchannel,
+                stream_is_transformed(getattr(self, "registry_entry", None)),
             )
         )
         if getattr(self, "_attr_camera_entity_capabilities", None) != wanted:
             self._attr_camera_entity_capabilities = wanted
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._refresh_talking()
+
+    @callback
+    def async_registry_entry_updated(self) -> None:
+        """The Orientation is a registry option, so this is where it changes.
+
+        Home Assistant writes the entity's state straight after calling this.
+        """
+        super().async_registry_entry_updated()
+        self._refresh_talking()
 
     @callback
     def _handle_coordinator_update(self) -> None:
