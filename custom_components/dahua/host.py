@@ -366,6 +366,17 @@ ISSUE_HTTP_DEAD_HTTPS_AVAILABLE = "http_dead_https_available_{0}"
 # count must be shared or eight channels of one box raise eight separate cards.
 _HOST_FAILURES: dict = {}
 
+# address -> how many times this host's refusal budget has been spent.
+#
+# Apart from the table above because that one is dropped whole by the first
+# success on the address, and this is for a reader that was not looking at the
+# time. The motion poll sleeps between its attempts, for up to a minute once it
+# has backed off, and a budget spent and cleared inside one sleep left it
+# nothing to see: `host_auth_budget_exhausted` was False before and False
+# after (rroller's review of #1251). A count that only goes up cannot be
+# missed that way.
+_HOST_AUTH_BUDGET_EXHAUSTIONS: dict = {}
+
 # Which (device, channel) pairs have already had a capability refusal reported, so a
 # recorder that refuses on every poll produces one warning rather than one per poll. It
 # refused 949 times in nine hours here, each one a WARNING, which buries everything else.
@@ -684,6 +695,16 @@ def host_auth_budget_exhausted(address: str) -> bool:
 
 
 @callback
+def host_auth_budget_exhaustions(address: str) -> int:
+    """How many times this host's refusal budget has been spent so far.
+
+    Compare two readings: a difference means the budget was spent in between,
+    whether or not it still is.
+    """
+    return _HOST_AUTH_BUDGET_EXHAUSTIONS.get(normalize_address(address), 0)
+
+
+@callback
 def async_record_host_auth_refusal(address: str, source: str = "") -> int:
     """Note that this host refused the credentials, and say how often it has.
 
@@ -721,7 +742,12 @@ def async_record_host_auth_refusal(address: str, source: str = "") -> int:
     by_source[source] = by_source.get(source, 0) + 1
     # The host's number is the worst any one source has seen, so the budget is
     # still spent once, host-wide, rather than once per channel.
+    before = state.get("auth_refusals", 0)
     state["auth_refusals"] = max(by_source.values())
+    if before < MAX_AUTH_REFUSALS <= state["auth_refusals"]:
+        _HOST_AUTH_BUDGET_EXHAUSTIONS[address] = (
+            _HOST_AUTH_BUDGET_EXHAUSTIONS.get(address, 0) + 1
+        )
     return state["auth_refusals"]
 
 
@@ -1534,6 +1560,13 @@ class DahuaHostEventStream:
           With a password changed on the device, the polls reach the budget
           and stop, the stream stops, and this loop was the one thing left
           offering the refused password, thirty times a minute.
+        - The same once the budget **has been** spent since this loop last
+          looked, even if it is clear again by now. The loop sleeps between
+          attempts, and the count is per address: another entry's account
+          being let in clears it and says nothing about this one's. So a
+          budget spent and cleared inside one sleep is found by counting how
+          often it has been spent, not by asking whether it is (rroller's
+          review of #1251).
 
         It never adds to that budget itself. The budget decides when Home
         Assistant asks for new credentials, and a recorder briefly refusing
@@ -1543,8 +1576,12 @@ class DahuaHostEventStream:
         active: set[int] = set()
         failing = False
         failures = 0
+        exhaustions_seen = host_auth_budget_exhaustions(self._address)
         while True:
-            if host_auth_budget_exhausted(self._address):
+            if (
+                host_auth_budget_exhausted(self._address)
+                or host_auth_budget_exhaustions(self._address) != exhaustions_seen
+            ):
                 _LOGGER.warning(
                     "VideoMotion state polling for %s paused: the device is "
                     "refusing these credentials. It will start again once the "
@@ -1554,6 +1591,7 @@ class DahuaHostEventStream:
                 await self._async_motion_poll_waits_for_credentials()
                 _LOGGER.info("VideoMotion state polling for %s resuming", self._address)
                 failures = 0
+                exhaustions_seen = host_auth_budget_exhaustions(self._address)
             started = time.monotonic()
             try:
                 observed = await self._owner.client.async_get_event_indexes_cgi(

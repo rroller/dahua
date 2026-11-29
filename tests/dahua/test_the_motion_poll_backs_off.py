@@ -41,10 +41,12 @@ ADDRESS = "10.0.0.9"
 def _clean(monkeypatch):
     monkeypatch.setattr(dahua.ir, "async_delete_issue", lambda *a, **k: None)
     dahua._HOST_FAILURES.clear()
+    host_module._HOST_AUTH_BUDGET_EXHAUSTIONS.clear()
     client_module._CREDENTIALS_ACCEPTED.clear()
     client_module._CREDENTIALS_REFUSED.clear()
     yield
     dahua._HOST_FAILURES.clear()
+    host_module._HOST_AUTH_BUDGET_EXHAUSTIONS.clear()
     client_module._CREDENTIALS_ACCEPTED.clear()
     client_module._CREDENTIALS_REFUSED.clear()
 
@@ -324,6 +326,106 @@ async def test_a_failure_straight_after_the_pause_starts_the_doubling_again(
     await run.go()
 
     assert run.sleeps == [4, 8, RECHECK, RECHECK, 4, 2]
+
+
+# --- a budget spent and cleared while the loop slept (rroller's review of #1251) -------
+
+
+async def test_a_budget_spent_and_cleared_inside_one_sleep_still_stops_it(
+    monkeypatch,
+):
+    """Two entries, two accounts. This one's poll is refused and it sleeps.
+    During the sleep the entry reaches the budget and the other account's poll
+    clears the address's count. Looking only at "is it spent now", the loop
+    saw nothing and sent all twenty with the refused account."""
+    run = _Run(monkeypatch, [_refused()] + [set()] * 19)
+    other = _Camera([], username="viewer")
+
+    def _spent_then_cleared_by_the_other_account(n):
+        if n == 1:
+            _spend_the_budget("the entry")
+            _let_in(other)
+            assert not host_module.host_auth_budget_exhausted(ADDRESS)
+
+    run.on_sleep = _spent_then_cleared_by_the_other_account
+    await run.go()
+
+    assert run.camera.asked == 1, "the refused request, and nothing after it"
+    assert run.sleeps[0] == 4
+    assert set(run.sleeps[1:]) == {RECHECK}
+
+
+async def test_it_starts_again_after_that_once_its_own_account_is_let_in(
+    monkeypatch,
+):
+    run = _Run(monkeypatch, [_refused(), {1}, {1}])
+    other = _Camera([], username="viewer")
+
+    def _world(n):
+        if n == 1:
+            _spend_the_budget("the entry")
+            _let_in(other)
+        if n == 4:
+            _let_in(run.camera)
+
+    run.on_sleep = _world
+    await run.go()
+
+    assert run.camera.asked == 3
+    assert run.sleeps == [4, RECHECK, RECHECK, RECHECK, 2, 2]
+    assert run.events == ["action=Start;index=1"]
+
+
+async def test_its_own_account_clearing_it_during_the_sleep_is_not_the_evidence(
+    monkeypatch,
+):
+    """An acceptance inside the same sleep cannot be ordered against the
+    spending by a loop that was asleep for both, so it waits for one it can
+    see: the next request the owner's account has answered."""
+    run = _Run(monkeypatch, [_refused(), set(), set()])
+
+    def _world(n):
+        if n == 1:
+            _spend_the_budget("the entry")
+            _let_in(run.camera)
+        if n == 3:
+            _let_in(run.camera)
+
+    run.on_sleep = _world
+    await run.go()
+
+    assert run.sleeps == [4, RECHECK, RECHECK, 2, 2]
+
+
+async def test_a_budget_spent_twice_is_two_pauses(monkeypatch):
+    """The count is read again after each pause, so the second spending is
+    news and the first is not."""
+    run = _Run(monkeypatch, [set(), set(), set()])
+    other = _Camera([], username="viewer")
+
+    def _world(n):
+        if n in (1, 4):
+            _spend_the_budget("the entry")
+            _let_in(other)
+        if n in (2, 5):
+            _let_in(run.camera)
+
+    run.on_sleep = _world
+    await run.go()
+
+    assert run.sleeps == [2, RECHECK, 2, 2, RECHECK]
+
+
+def test_a_refusal_below_the_budget_is_not_counted_as_spending_it():
+    for _ in range(MAX_AUTH_REFUSALS - 1):
+        async_record_host_auth_refusal(ADDRESS, "a channel")
+    assert host_module.host_auth_budget_exhaustions(ADDRESS) == 0
+
+    async_record_host_auth_refusal(ADDRESS, "a channel")
+    assert host_module.host_auth_budget_exhaustions(ADDRESS) == 1
+
+    async_record_host_auth_refusal(ADDRESS, "a channel")
+    assert host_module.host_auth_budget_exhaustions(ADDRESS) == 1, "still the one"
 
 
 # --- it obeys the budget and never spends it --------------------------------------------
