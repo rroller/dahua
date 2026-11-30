@@ -520,6 +520,31 @@ Measured on a DHI-VTO2311R-WP with Home Assistant 2026.11.0 (#1162).
   question for its own audio output, and whether talking reaches a channel's
   camera through a recorder has not been measured.
 
+### A chime on your own speakers
+
+The integration reports the press; what happens next is an automation. This
+blueprint is one ready made: it plays a sound of your choice on the speakers you
+pick whenever the doorbell's **Button Pressed** sensor turns on.
+
+[![Import the blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frroller%2Fdahua%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fdahua%2Fdoorbell_chime.yaml)
+
+The form asks for:
+
+- **Doorbell button**: the doorbell's Button Pressed sensor.
+- **Speakers**: one or more media players.
+- **Sound**: a media ID or a URL the speakers can reach. A file put in Home
+  Assistant's local media folder is `media-source://media_source/local/<file name>`.
+- **Times to play** and **Seconds between plays**, for a sound you want repeated.
+  Make the gap a little longer than the sound.
+- **Play as an announcement**, on by default. The speaker is asked to treat the
+  sound as an announcement; whether it then goes back to what it was playing is
+  up to the speaker's own integration.
+
+Measured on Home Assistant 2026.11.3 with a VTO2000A and a Sonos Arc: five
+plays three seconds apart were heard five times. Other speakers have not been
+tried. It does not change what an indoor monitor plays; see the ring tone and
+ring volume controls under [Indoor monitors](#indoor-monitors-vth) for that.
+
 ## Indoor monitors (VTH)
 
 Model | Firmware
