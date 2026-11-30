@@ -27,7 +27,8 @@ machine translations and a string that was actively wrong.
 
 **Translated:** the complete Spanish file, including forms, options, entities, errors,
 exceptions, repair notices, and channel subentries. The other non-English files contain
-the twelve `config.error` strings and the `channel_not_added` abort reason.
+the twelve `config.error` strings, the `channel_not_added` abort reason, and the
+closing message of the add dialog (`config.create_entry.default`).
 
 **Not translated in the other languages:** form labels, step titles and descriptions,
 repair notices, and most of the options screen. Those fall back to English, which is

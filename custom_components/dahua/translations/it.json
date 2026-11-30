@@ -36,6 +36,9 @@
             "http_service_off": "Il dispositivo è acceso e risponde al protocollo proprietario Dahua, ma nulla serve HTTP su quella porta, quindi l'integrazione non riesce a raggiungere la sua API. Il servizio web è molto probabilmente disattivato: attiva HTTP e CGI in System, poi Security o Safety, poi System Service.",
             "unknown": "Non è stato possibile aggiungere la telecamera. Il registro di Home Assistant ne riporta il motivo."
         },
+        "create_entry": {
+            "default": "Il dispositivo è stato aggiunto.\n\nSe questa integrazione ti è utile, una ⭐ su [GitHub]({repository_url}) aiuta altre persone a trovarla."
+        },
         "abort": {
             "single_instance_allowed": "Solo una istanza è consentita.",
             "already_configured": "Solo una istanza è consentita.",

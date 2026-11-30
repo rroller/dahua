@@ -36,6 +36,9 @@
             "http_service_off": "L'appareil est allumé et répond au protocole propre à Dahua, mais rien ne sert HTTP sur ce port, donc l'intégration ne peut pas atteindre son API. Son service web est très probablement désactivé : activez HTTP et CGI dans System, puis Security ou Safety, puis System Service.",
             "unknown": "Impossible d'ajouter la caméra. Le journal de Home Assistant en donne la raison."
         },
+        "create_entry": {
+            "default": "L'appareil a été ajouté.\n\nSi cette intégration vous est utile, une ⭐ sur [GitHub]({repository_url}) aide d'autres personnes à la trouver."
+        },
         "abort": {
             "single_instance_allowed": "Une seule instance est autorisée.",
             "already_configured": "Une seule instance d'un périphérique est autorisée.",
