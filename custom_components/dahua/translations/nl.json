@@ -36,6 +36,9 @@
             "http_service_off": "Het apparaat staat aan en antwoordt op het eigen protocol van Dahua, maar niets levert HTTP op die poort, dus de integratie kan de API niet bereiken. De webservice staat vrijwel zeker uit: zet HTTP en CGI aan onder System, dan Security of Safety, dan System Service.",
             "unknown": "De camera kon niet worden toegevoegd. De reden staat in het logboek van Home Assistant."
         },
+        "create_entry": {
+            "default": "Het apparaat is toegevoegd.\n\nAls deze integratie nuttig voor je is, helpt een ⭐ op [GitHub]({repository_url}) anderen om deze te vinden."
+        },
         "abort": {
             "single_instance_allowed": "Er is maar 1 integratie toegestaan.",
             "already_configured": "Er is al een integratie geconfigureerd.",

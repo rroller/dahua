@@ -13,6 +13,8 @@ import pathlib
 import string
 from types import SimpleNamespace
 
+import pytest
+
 from custom_components.dahua.config_flow import DahuaFlowHandler
 from custom_components.dahua.const import (
     CONF_ADDRESS,
@@ -58,6 +60,41 @@ async def _what_the_name_step_hands_over() -> dict:
     await flow.async_step_name({"name": "Front Door"})
 
     return passed
+
+
+def _languages() -> list:
+    return sorted(p.stem for p in (COMPONENT / "translations").glob("*.json"))
+
+
+def _closing_message_in(language: str) -> str:
+    strings = json.loads(
+        (COMPONENT / "translations" / ("%s.json" % language)).read_text(
+            encoding="utf-8"
+        )
+    )
+    return strings["config"]["create_entry"]["default"]
+
+
+def test_there_are_other_languages_to_check():
+    assert len(_languages()) > 1 and "en" in _languages()
+
+
+@pytest.mark.parametrize("language", _languages())
+def test_every_language_closes_with_the_same_link(language):
+    """A placeholder English does not supply shows as raw braces, and Home
+    Assistant fails a translation whose placeholders differ from English."""
+    message = _closing_message_in(language)
+
+    assert _placeholders(message) == _placeholders(_closing_message())
+    assert "\u2b50" in message
+    assert "[GitHub]({repository_url})" in message
+    assert "http" not in message
+    assert message.count("\n\n") == 1, "two paragraphs, as in English"
+
+
+@pytest.mark.parametrize("language", [l for l in _languages() if l != "en"])
+def test_a_translation_is_not_the_english_sentence(language):
+    assert _closing_message_in(language) != _closing_message()
 
 
 def test_the_closing_message_invites_a_star_on_github():
