@@ -94,6 +94,9 @@
             "http_service_off": "El dispositivo está encendido y responde mediante su protocolo Dahua, pero no ofrece HTTP en ese puerto y la integración no puede acceder a su API. Lo más probable es que el servicio web esté desactivado: activa HTTP y CGI en System, luego Security o Safety y después System Service.",
             "unknown": "No se pudo agregar la cámara. Consulta el registro de Home Assistant para ver el motivo."
         },
+        "create_entry": {
+            "default": "El dispositivo se ha agregado.\n\nSi esta integración te resulta útil, una ⭐ en [GitHub]({repository_url}) ayuda a que otras personas la encuentren."
+        },
         "abort": {
             "single_instance_allowed": "Solo se permite una instancia.",
             "already_configured": "Esa cámara y ese canal ya están agregados. Para cambiar la dirección o el puerto, usa Configurar en la entrada existente. Para cambiar la contraseña, usa la reautenticación en lugar de agregarla otra vez.",

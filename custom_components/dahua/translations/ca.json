@@ -36,6 +36,9 @@
             "http_service_off": "El dispositiu està encès i respon al protocol propi de Dahua, però res no serveix HTTP en aquest port, de manera que la integració no pot arribar a la seva API. El servei web és molt probable que estigui desactivat: activa HTTP i CGI a System, després Security o Safety, després System Service.",
             "unknown": "No s'ha pogut afegir la càmera. El registre de Home Assistant en té el motiu."
         },
+        "create_entry": {
+            "default": "El dispositiu s'ha afegit.\n\nSi aquesta integració et resulta útil, una ⭐ a [GitHub]({repository_url}) ajuda altres persones a trobar-la."
+        },
         "abort": {
             "single_instance_allowed": "Només es permet una única instància.",
             "already_configured": "Només es permet una única instància per dispositiu.",
