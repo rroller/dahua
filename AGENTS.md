@@ -339,6 +339,12 @@ a device that does not answer leaves the numbering alone rather than guessing
   device never written. So `_lighting_lock` takes the slot in the middle, between
   its own lock and the config lock, and the four lighting call sites no longer
   name `self._request_slot()` themselves.
+- **`mediaFileFind` keeps neither its order nor its page size.** A DHI-NVR5464
+  lists oldest first under `Order: Descent` and `Ascent` alike (measured), and
+  another recorder answers pages shorter than asked while files remain
+  (#1265). So `async_find_recordings` reads until an empty page, sorts by
+  `StartTime` itself, and only then applies the cap; capping while reading
+  kept the oldest files and dropped the newest.
 - The siren turns itself off after 10 to 15 seconds. That is the hardware.
 
 ## Custom Instructions
