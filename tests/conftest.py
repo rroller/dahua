@@ -105,9 +105,15 @@ def _clear_host_failures():
     """
     from custom_components import dahua as dahua_module
 
+    from custom_components.dahua import host as host_module
+
     dahua_module._HOST_FAILURES.clear()
+    host_module._HOST_AUTH_BUDGET_EXHAUSTIONS.clear()
+    host_module._HOST_AUTH_BUDGET_EXHAUSTED_MARK.clear()
     yield
     dahua_module._HOST_FAILURES.clear()
+    host_module._HOST_AUTH_BUDGET_EXHAUSTIONS.clear()
+    host_module._HOST_AUTH_BUDGET_EXHAUSTED_MARK.clear()
 
 
 @pytest.fixture(autouse=True)
