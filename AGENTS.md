@@ -182,6 +182,14 @@ Three transports, chosen in this order:
    rebooting doorbell also refuses, because its TCP stack is up before the DHIP
    service binds the port, so the type of the error alone would move a working
    VTO. A device serving no HTTP never switches.
+   The listener waits `REPLY_DEADLINE_SECONDS` for the reply to each login step
+   and each keepalive, and closes the connection when it does not come, so the
+   reconnect loop goes round. **Only the reply to that request ends the wait**:
+   the next keepalive is sent by the reply to the last, so an event that
+   cancelled the deadline left a connection with no keepalive coming and nothing
+   watching it (#1255, the review of #1262). A test that drives this client and
+   stops part way asks for the `no_reply_deadline_left_running` fixture, or it
+   ends with a timer pending.
 2. **Everything else** joins the one shared `DahuaHostEventStream` per address
    (`host.py`), which long-polls `eventManager.cgi?action=attach`. One stream
    serves every channel on the host: the device sends every channel's events down
