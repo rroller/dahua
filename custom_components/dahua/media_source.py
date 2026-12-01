@@ -60,6 +60,11 @@ DAYS_LISTED = 14
 # re-browses a level more than once, so a short cache spares the device.
 _CLIP_CACHE_TTL = 30.0
 
+# The most clips shown for one day. The finder's own default of 200 is fewer
+# than a camera recording a file per event makes in a day, and what a cap
+# drops is the oldest (#1265).
+_CLIPS_PER_DAY = 3000
+
 # Dahua recording flags -> a word a person recognises in the browser.
 _FLAG_LABELS = {
     "Timing": "Continuous",
@@ -271,7 +276,10 @@ class DahuaMediaSource(MediaSource):
         if coordinator is None:
             raise Unresolvable("Dahua device for '{0}' is not loaded".format(entry_id))
         records = await coordinator.client.async_find_recordings(
-            channel, "{0} 00:00:00".format(day), "{0} 23:59:59".format(day)
+            channel,
+            "{0} 00:00:00".format(day),
+            "{0} 23:59:59".format(day),
+            max_results=_CLIPS_PER_DAY,
         )
         self._clip_cache[key] = (now, records)
         return records

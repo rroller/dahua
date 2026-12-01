@@ -17,6 +17,12 @@ from custom_components.dahua.ivs import ivs_rule_index
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 _PARAMS_UNSET = object()
 
+# How many files one findNextFile is asked for, and how many times it is
+# asked before the list is given up as endless. 5,000 files is a clip every
+# seventeen seconds for a day.
+FIND_RECORDINGS_PAGE = 100
+FIND_RECORDINGS_MAX_PAGES = 50
+
 # The one method every other call depends on. Named here because a refusal of
 # it has to be told apart from a refusal of whatever the caller asked for, and
 # a handler comparing against its own copy of the string would drift.
@@ -852,8 +858,22 @@ class DahuaRpc2Client:
         (measured: condition.Channel 0 returned the device's channel 0). The
         times are Dahua's own "YYYY-MM-DD HH:MM:SS" form. Returns the raw info
         records (FilePath, StartTime, EndTime, Type, Length, Flags, ...), newest
-        first, capped at max_results so a month of continuous recording cannot
-        pull an unbounded list into a browse call.
+        first, capped at max_results.
+
+        Three things a device does that this must not trust (#1265):
+
+        - **A short page is not the last page.** One recorder answers fewer
+          files than it was asked for while more remain, and stopping there
+          listed 00:00 to 04:00 of a full day. Only a page with no files, or
+          `result: false`, is the end.
+        - **`Order` is not honoured.** A DHI-NVR5464 lists oldest first under
+          both "Descent" and "Ascent" (measured), and so does the recorder in
+          the report. The order returned is made here, by `StartTime`.
+        - **So the cap cannot be applied while reading.** With the oldest
+          first, stopping at max_results kept the oldest files and dropped
+          the newest. The whole window is read, up to
+          `FIND_RECORDINGS_MAX_PAGES` pages, then sorted, then capped, so
+          what a cap drops is the oldest.
         """
         if not self._session_id:
             await self.login()
@@ -884,22 +904,34 @@ class DahuaRpc2Client:
                 },
             )
             records: list[dict] = []
-            while len(records) < max_results:
-                want = min(100, max_results - len(records))
+            for _page in range(FIND_RECORDINGS_MAX_PAGES):
                 # findNextFile returns result=false with no more files, which is
                 # the end of the list, not a device refusal; do not let that
                 # raise through request's verify_result.
                 got = await self.request(
                     method="mediaFileFind.findNextFile",
                     object_id=object_id,
-                    params={"count": want},
+                    params={"count": FIND_RECORDINGS_PAGE},
                     verify_result=False,
                 )
                 params = got.get("params") or {}
                 infos = params.get("infos") or []
-                records.extend(info for info in infos if isinstance(info, dict))
-                if not infos or len(infos) < want:
+                if not infos:
                     break
+                records.extend(info for info in infos if isinstance(info, dict))
+            else:
+                _LOGGER.warning(
+                    "The recorder at %s was still listing recordings after %s "
+                    "files, so the list stops there and may be missing the "
+                    "newest ones",
+                    self._base,
+                    len(records),
+                )
+            # sorted() is stable, so files that start in the same second keep
+            # the device's own order.
+            records.sort(
+                key=lambda info: str(info.get("StartTime") or ""), reverse=True
+            )
             return records[:max_results]
         finally:
             for method in ("mediaFileFind.close", "mediaFileFind.destroy"):

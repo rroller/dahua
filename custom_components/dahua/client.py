@@ -62,6 +62,9 @@ from . import white_light_override as wlo
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
 TIMEOUT_SECONDS = 20
+# Listing a day's recordings is one request per hundred files, and a camera
+# recording a file per event has thousands (#1265).
+FIND_RECORDINGS_TIMEOUT_SECONDS = 60
 
 # How long before a request's own deadline the RPC2 fallback inside it gives up.
 #
@@ -7356,7 +7359,7 @@ class DahuaClient:
             self._use_https,
         )
         try:
-            async with asyncio.timeout(TIMEOUT_SECONDS):
+            async with asyncio.timeout(FIND_RECORDINGS_TIMEOUT_SECONDS):
                 return await rpc2.async_find_recordings(
                     channel, start_time, end_time, max_results
                 )
