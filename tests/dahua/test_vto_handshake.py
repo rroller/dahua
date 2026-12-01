@@ -83,25 +83,7 @@ def _requests_for(client, method):
     return [message for message in _sent(client) if message.get("method") == method]
 
 
-@pytest.fixture(autouse=True)
-def _no_reply_deadline_left_running(monkeypatch):
-    """Stop the reply deadline of every client a test leaves waiting.
-
-    Sending a login step or a keepalive arms a timer for the answer (#1255),
-    and most of these tests stop part way through a conversation. Home
-    Assistant fails a test that ends with a timer pending.
-    """
-    waiting = []
-    arm = DahuaVTOClient._expect_a_reply
-
-    def _arm_and_remember(self, what):
-        waiting.append(self)
-        arm(self, what)
-
-    monkeypatch.setattr(DahuaVTOClient, "_expect_a_reply", _arm_and_remember)
-    yield
-    for client in waiting:
-        client._stop_expecting_a_reply()
+pytestmark = pytest.mark.usefixtures("no_reply_deadline_left_running")
 
 
 def _client(events=None):

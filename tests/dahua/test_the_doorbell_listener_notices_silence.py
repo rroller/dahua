@@ -56,8 +56,8 @@ def _short_deadline(monkeypatch):
     monkeypatch.setattr(vto_module, "REPLY_DEADLINE_SECONDS", DEADLINE)
 
 
-def _connected():
-    client = DahuaVTOClient(HOST, "admin", "not-a-real-password", False, lambda e: None)
+def _connected(on_event=lambda e: None):
+    client = DahuaVTOClient(HOST, "admin", "not-a-real-password", False, on_event)
     client.connection_made(_Transport())
     return client
 
@@ -179,20 +179,101 @@ async def test_an_answered_keepalive_does_not(caplog):
     client.close()
 
 
-async def test_an_event_arriving_instead_also_proves_it_is_there(caplog):
+def _door_status(client):
+    """An event as the doorbell sends it: under the id of the attach request."""
+    client.data_received(
+        _frame(
+            {
+                "id": _last(client, "eventManager.attach")["id"],
+                "method": "client.notifyEventStream",
+                "params": {
+                    "eventList": [{"Action": "Pulse", "Code": "DoorStatus", "Index": 0}]
+                },
+            }
+        )
+    )
+
+
+async def test_an_event_does_not_stand_in_for_the_keepalive_reply(caplog):
+    """The review of #1262: the event arrives, the reply never does.
+
+    Only the reply sends the next keepalive. An event that cancelled the
+    deadline left the connection with no keepalive coming and nothing
+    watching it, which is the stuck connection this file is about.
+    """
+    events = []
+    client = _connected(events.append)
+    _logged_in(client)
+
+    client.keep_alive()
+    _door_status(client)
+    assert [e["Code"] for e in events] == ["DoorStatus"], "the event is delivered"
+    assert client._keep_alive_handle is None, "and no keepalive is coming"
+
+    with caplog.at_level(logging.WARNING):
+        await _past_the_deadline()
+
+    assert client.transport.closed and client.disconnected.done()
+    warnings = _quiet_warnings(caplog)
+    assert len(warnings) == 1
+    assert "a keepalive" in warnings[0]
+
+
+async def test_an_event_and_then_the_reply_keeps_the_connection(caplog):
+    events = []
+    client = _connected(events.append)
+    _logged_in(client)
+
+    client.keep_alive()
+    _door_status(client)
+    client.data_received(
+        _frame({"id": _last(client, "global.keepAlive")["id"], "result": True})
+    )
+    with caplog.at_level(logging.WARNING):
+        await _past_the_deadline()
+
+    assert len(events) == 1
+    assert not client.transport.closed
+    assert _quiet_warnings(caplog) == []
+    assert client._keep_alive_handle is not None, "and the next one is scheduled"
+    client.close()
+
+
+async def test_the_answer_to_some_other_request_does_not_either(caplog):
     client = _connected()
     _logged_in(client)
 
     client.keep_alive()
     client.data_received(
-        _frame({"method": "client.notifyEventStream", "params": {"eventList": []}})
+        _frame(
+            {
+                "id": _last(client, "magicBox.getSoftwareVersion")["id"],
+                "result": True,
+                "params": {"version": {"Version": "1", "BuildDate": "2"}},
+            }
+        )
     )
     with caplog.at_level(logging.WARNING):
         await _past_the_deadline()
 
-    assert not client.transport.closed
-    assert _quiet_warnings(caplog) == []
-    client.close()
+    assert client.transport.closed and client.disconnected.done()
+    assert len(_quiet_warnings(caplog)) == 1
+
+
+async def test_half_a_reply_is_not_a_reply(caplog):
+    """Bytes with no line end are not yet a message, so they answer nothing."""
+    client = _connected()
+    _logged_in(client)
+
+    client.keep_alive()
+    whole = _frame({"id": _last(client, "global.keepAlive")["id"], "result": True})
+    client.data_received(whole[:-10])
+
+    with caplog.at_level(logging.WARNING):
+        await _past_the_deadline()
+
+    assert client.transport.closed and client.disconnected.done()
+    assert len(_quiet_warnings(caplog)) == 1
 
 
 async def test_closing_it_ourselves_cancels_the_deadline(caplog):
