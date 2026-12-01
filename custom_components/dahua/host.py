@@ -359,6 +359,9 @@ ISSUE_HTTP_DEAD_HTTPS_AVAILABLE = "http_dead_https_available_{0}"
 # count must be shared or eight channels of one box raise eight separate cards.
 _HOST_FAILURES: dict = {}
 
+# The codes whose `index` is an alarm input and not a video channel.
+ALARM_INPUT_EVENT_CODES = frozenset({"AlarmLocal", "_AlarmLocal_"})
+
 # Which (device, channel) pairs have already had a capability refusal reported, so a
 # recorder that refuses on every poll produces one warning rather than one per poll. It
 # refused 949 times in nine hours here, each one a WARNING, which buries everything else.
@@ -1909,7 +1912,18 @@ class DahuaHostEventStream:
                     )
                 continue
 
-            if event.get("Code") == "AlarmLocal" and len(self._by_channel) == 1:
+            # An access controller spells the same event `_AlarmLocal_`
+            # (#1121, a DHI-ASI7214S-W: index 3 is its exit button and index 4
+            # the door contact). Its index is an input as well, so with one
+            # channel configured it met the per-channel filter below, matched
+            # nothing, and never reached the event bus. Only this branch
+            # takes the second spelling: the recorder branch above routes to
+            # sensors built from a recorder's `Alarm[]` table, which is
+            # measured for `AlarmLocal` alone.
+            if (
+                event.get("Code") in ALARM_INPUT_EVENT_CODES
+                and len(self._by_channel) == 1
+            ):
                 for coordinator in next(iter(self._by_channel.values())):
                     try:
                         coordinator.handle_event(dict(event))
