@@ -518,6 +518,117 @@ async def test_a_budget_spent_twice_is_two_pauses(monkeypatch):
     assert run.sleeps == [2, RECHECK, 2, 2, RECHECK]
 
 
+# --- the poll task being started again (rroller's third review) -----------------------
+#
+# The stream cancels this task and starts a new one whenever it works out its
+# subscription afresh. A pause must not live in the task.
+
+
+async def _paused_then_restarted(monkeypatch, script, before_the_restart=None):
+    """Run the loop into a pause the other account has cleared the address
+    of, cancel it there, and start it again on the same stream."""
+    run = _Run(monkeypatch, [_refused()] + list(script))
+    other = _Camera([], username="viewer")
+
+    def _first_task(n):
+        if n == 1:
+            _spend_the_budget("the entry")
+            _let_in(other)
+            assert not host_module.host_auth_budget_exhausted(ADDRESS)
+        if n == 3:
+            raise asyncio.CancelledError()
+
+    run.on_sleep = _first_task
+    await run.go()
+    assert run.camera.asked == 1
+    assert run.sleeps == [4, RECHECK, RECHECK], "paused when it was cancelled"
+
+    if before_the_restart is not None:
+        before_the_restart(run)
+    run.sleeps.clear()
+    run.on_sleep = None
+    return run
+
+
+async def test_a_restarted_poll_does_not_forget_the_pause(monkeypatch):
+    """The new task used to take the count as it found it and call that
+    "nothing has happened": with the address cleared by the other account,
+    it sent the refused credentials straight away."""
+    run = await _paused_then_restarted(monkeypatch, [set()] * 19)
+
+    await run.go()
+
+    assert run.camera.asked == 1, "nothing since the request that was refused"
+    assert set(run.sleeps) == {RECHECK}
+
+
+async def test_a_restarted_poll_says_it_is_paused(monkeypatch, caplog):
+    run = await _paused_then_restarted(monkeypatch, [set()] * 19)
+    caplog.clear()
+
+    with caplog.at_level("INFO"):
+        await run.go()
+
+    assert [r.getMessage() for r in caplog.records if "paused" in r.getMessage()]
+
+
+async def test_a_restarted_poll_starts_once_its_own_account_is_let_in(monkeypatch):
+    run = await _paused_then_restarted(monkeypatch, [{1}, {1}])
+
+    def _world(n):
+        if n == 2:
+            _let_in(run.camera)
+
+    run.on_sleep = _world
+    await run.go()
+
+    assert run.camera.asked == 3
+    assert run.sleeps == [RECHECK, RECHECK, 2, 2]
+    assert run.events == ["action=Start;index=1"]
+
+
+async def test_a_poll_restarted_after_its_account_recovered_is_not_paused(
+    monkeypatch, caplog
+):
+    """Let in between the cancel and the restart: there is nothing to wait for."""
+    run = await _paused_then_restarted(
+        monkeypatch, [{1}, {1}], before_the_restart=lambda run: _let_in(run.camera)
+    )
+    caplog.clear()
+
+    with caplog.at_level("INFO"):
+        await run.go()
+
+    assert run.camera.asked == 3
+    assert run.sleeps == [2, 2]
+    assert not [r for r in caplog.records if "paused" in r.getMessage()]
+
+
+async def test_a_poll_restarted_while_the_budget_is_spent_sends_nothing(monkeypatch):
+    run = await _paused_then_restarted(
+        monkeypatch, [set()] * 19, before_the_restart=lambda run: _spend_the_budget()
+    )
+
+    await run.go()
+
+    assert run.camera.asked == 1
+    assert set(run.sleeps) == {RECHECK}
+
+
+async def test_a_poll_started_on_a_host_never_refused_asks_at_once(monkeypatch, caplog):
+    """The first pass now always looks. On a host with no spending on record
+    it must find nothing and send."""
+    run = _Run(monkeypatch, [{1}, {1}])
+
+    with caplog.at_level("INFO"):
+        await run.go()
+
+    assert run.camera.asked == 2
+    assert run.sleeps == [2, 2]
+    assert not [r for r in caplog.records if "paused" in r.getMessage()]
+    assert not [r for r in caplog.records if "resuming" in r.getMessage()]
+
+
 def test_a_refusal_below_the_budget_is_not_counted_as_spending_it():
     for _ in range(MAX_AUTH_REFUSALS - 1):
         async_record_host_auth_refusal(ADDRESS, "a channel")

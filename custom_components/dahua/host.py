@@ -1602,6 +1602,15 @@ class DahuaHostEventStream:
         - Unless this poll's own account has been accepted since that
           spending, which is the recovery and not a reason to wait. Then it
           carries on without a pause.
+        - A task that has only just started asks the same question before it
+          sends anything. It has no earlier reading to compare with, and this
+          task is cancelled and started again whenever the stream's
+          subscription is worked out afresh. Starting from "nothing has
+          happened yet" let a restart during a pause send the refused
+          credentials at once, when another account had cleared the address
+          in the meantime (rroller's third review of #1251). What a pause
+          rests on is held per address and per account, not in this task, so
+          a new task finds it by looking.
 
         It never adds to that budget itself. The budget decides when Home
         Assistant asks for new credentials, and a recorder briefly refusing
@@ -1611,7 +1620,9 @@ class DahuaHostEventStream:
         active: set[int] = set()
         failing = False
         failures = 0
-        exhaustions_seen = host_auth_budget_exhaustions(self._address)
+        # None is "this task has not looked yet", which no count equals, so
+        # the first pass always asks whether its account has been let in.
+        exhaustions_seen: int | None = None
         while True:
             if (
                 host_auth_budget_exhausted(self._address)
