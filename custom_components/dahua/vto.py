@@ -19,6 +19,15 @@ PROTOCOLS = {True: "https", False: "http"}
 # either prompt or not coming.
 CANCEL_CALL_TIMEOUT_SECONDS = 5
 
+# How long the doorbell has to say anything at all after a login step or a
+# keepalive has been sent to it. These are the requests the connection cannot
+# go on without, and nothing was waiting for their answers: the next keepalive
+# was scheduled by the reply to the last one, so a doorbell that stopped
+# answering left a connection that sent nothing, expected nothing, and was
+# never found to be dead. Not even a reboot of the doorbell ended it, because
+# a socket nothing is written to never meets the reset (#1255).
+REPLY_DEADLINE_SECONDS = 30
+
 
 class CancelCallRefused(Exception):
     """The doorbell did not agree to hang up.
@@ -74,6 +83,11 @@ class DahuaVTOClient(asyncio.Protocol):
     # this client with object.__new__ and reach close() without it.
     _closing: bool = False
 
+    # The timer `_expect_a_reply` arms, and the id of the request it is
+    # waiting on. On the class for the same reason.
+    _reply_deadline_handle = None
+    _awaited_reply_id = None
+
     def __init__(
         self,
         host: str,
@@ -114,6 +128,7 @@ class DahuaVTOClient(asyncio.Protocol):
         try:
             self.transport = transport
             self.pre_login()
+            self._expect_a_reply("the login", self.request_id)
 
         except Exception as ex:
             exc_type, exc_obj, exc_tb = sys.exc_info()
@@ -146,6 +161,15 @@ class DahuaVTOClient(asyncio.Protocol):
                         continue
 
                     message_id = message.get("id")
+
+                    # Only the reply itself ends the wait for it. An event
+                    # arriving in the meantime does not: the next keepalive
+                    # is sent by the reply to this one, so a connection that
+                    # delivered an event and never the reply would otherwise
+                    # be left with no keepalive and nothing watching it.
+                    # Before the handler, which may send the next request.
+                    if message_id is not None and message_id == self._awaited_reply_id:
+                        self._stop_expecting_a_reply()
 
                     handler: Callable = self.data_handlers.get(
                         message_id, self.handle_default
@@ -187,6 +211,7 @@ class DahuaVTOClient(asyncio.Protocol):
         if self._keep_alive_handle is not None:
             self._keep_alive_handle.cancel()
             self._keep_alive_handle = None
+        self._stop_expecting_a_reply()
         if not self.disconnected.done():
             self.disconnected.set_result(True)
 
@@ -222,6 +247,7 @@ class DahuaVTOClient(asyncio.Protocol):
         if self._keep_alive_handle is not None:
             self._keep_alive_handle.cancel()
             self._keep_alive_handle = None
+        self._stop_expecting_a_reply()
         if not self.disconnected.done():
             self.disconnected.set_result(True)
 
@@ -242,6 +268,7 @@ class DahuaVTOClient(asyncio.Protocol):
         if self._keep_alive_handle is not None:
             self._keep_alive_handle.cancel()
             self._keep_alive_handle = None
+        self._stop_expecting_a_reply()
         transport = self.transport
         if transport is not None:
             try:
@@ -250,6 +277,42 @@ class DahuaVTOClient(asyncio.Protocol):
                 _LOGGER.debug("Failed to close the VTO transport", exc_info=True)
         if not self.disconnected.done():
             self.disconnected.set_result(True)
+
+    def _expect_a_reply(self, what: str, request_id) -> None:
+        """Give the doorbell REPLY_DEADLINE_SECONDS to answer `request_id`."""
+        self._stop_expecting_a_reply()
+        loop = getattr(self, "_loop", None)
+        if loop is None:
+            return
+        self._awaited_reply_id = request_id
+        self._reply_deadline_handle = loop.call_later(
+            REPLY_DEADLINE_SECONDS, self._went_quiet, what
+        )
+
+    def _stop_expecting_a_reply(self) -> None:
+        self._awaited_reply_id = None
+        handle = self._reply_deadline_handle
+        if handle is not None:
+            handle.cancel()
+            self._reply_deadline_handle = None
+
+    def _went_quiet(self, what: str) -> None:
+        """The deadline passed with the request unanswered. Drop the connection.
+
+        Closed so that the reconnect loop, which is parked on `disconnected`,
+        goes round again with its usual backoff. Left open, this connection
+        would wait for ever for events that cannot arrive on it.
+        """
+        self._reply_deadline_handle = None
+        self._awaited_reply_id = None
+        _LOGGER.warning(
+            "The doorbell at %s did not answer %s within %ss, so the event "
+            "connection is being closed and made again",
+            getattr(self, "host", None) or "an unknown address",
+            what,
+            REPLY_DEADLINE_SECONDS,
+        )
+        self.close()
 
     def send(self, action, handler, params=None, object_id=None):
         if params is None:
@@ -410,7 +473,8 @@ class DahuaVTOClient(asyncio.Protocol):
             "authorityType": "Default",
         }
 
-        self.send(DAHUA_GLOBAL_LOGIN, handle_login, request_data)
+        request_id = self.send(DAHUA_GLOBAL_LOGIN, handle_login, request_data)
+        self._expect_a_reply("the login", request_id)
 
     def attach_event_manager(self):
         _LOGGER.debug("Attach event manager")
@@ -661,7 +725,8 @@ class DahuaVTOClient(asyncio.Protocol):
 
         request_data = {"timeout": self.keep_alive_interval, "action": True}
 
-        self.send(DAHUA_GLOBAL_KEEPALIVE, handle_keep_alive, request_data)
+        request_id = self.send(DAHUA_GLOBAL_KEEPALIVE, handle_keep_alive, request_data)
+        self._expect_a_reply("a keepalive", request_id)
 
     @staticmethod
     def parse_response(response):
