@@ -577,6 +577,14 @@ class DahuaFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         # that is set later by the step that actually logs in. This only stops three
         # announcements becoming three identical cards.
         await self.async_set_unique_id(dr.format_mac(discovery_info.macaddress))
+        # Ignore stores an entry whose unique_id is this MAC and nothing else,
+        # so this is the only question that finds one: it has no serial for
+        # the serial check below and no data for the address check. Without
+        # it an ignored device came back on its next announcement (#1266). A
+        # configured entry's id is its serial, so this matches no other kind.
+        # Before the probe, because an ignored device announces itself for as
+        # long as it is ignored.
+        self._abort_if_unique_id_configured()
 
         # Unauthenticated, and the reason the rest of this is worth doing: a device
         # that answers hands over its serial, model and HTTP port. Only one of the
