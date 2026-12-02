@@ -28,7 +28,7 @@ CONTRIBUTING wins.
 
 <!-- tags: navigation, directory-structure -->
 
-43 modules, about 42,000 lines.
+43 modules, about 44,000 lines.
 
 ```
 custom_components/dahua/
@@ -71,6 +71,8 @@ custom_components/dahua/
 │                           #   counted where a request is sent, after the cache.
 │                           #   Names and numbers only, never a value (#603)
 ├── refusals.py             # What a device has refused outright, so it is not asked
+├── refusal_store.py        # Keeps a refused siren refused across a restart, and
+│                           #   forgets it on a reload (#942)
 ├── deterrence.py           # ProductDefinition parsers for siren / security light
 ├── ivs.py                  # Identify IVS rules by their own stable Dahua Id
 ├── dahua_utils.py          # Parsers: events, plates, firmware, overlays, RemoteDevice
@@ -88,7 +90,7 @@ custom_components/dahua/
 └── translations/           # en plus 8 others. English is the per-key fallback
 ```
 
-Other directories: `tests/` (356 files, ~6,850 tests), `scripts/`,
+Other directories: `tests/` (374 files, ~7,500 tests), `scripts/`,
 `.github/workflows/`.
 
 ## Architecture Overview
@@ -195,6 +197,25 @@ Three transports, chosen in this order:
    nothing downstream differs.
 
 `events.transport` in diagnostics names which one is in use.
+
+**An event's `index` is not always a channel.** The shared stream hands an
+event to the channel its `index` names, and drops one that names none. For
+the codes in `ALARM_INPUT_EVENT_CODES` (`AlarmLocal`, and the `_AlarmLocal_`
+an access controller sends) the index is an alarm input, so on a host with
+one channel they go to that channel whatever the index says. An ASI7214S
+reports its exit button and door contact as inputs 3 and 4, and both were
+dropped before the bus until that exemption covered the underscored
+spelling (#1121). A new code that counts something other than channels
+needs the same treatment.
+
+**The motion poll obeys the auth budget and never adds to it.**
+`poll_video_motion` asks every two seconds while the device answers. A
+failure doubles the wait up to `VIDEO_MOTION_POLL_MAX_RETRY_SECONDS`, and
+while the host's refusal budget is spent it sends nothing until the device
+has accepted this poll's own account again. The budget is per address and
+another entry's account clears it, so the poll counts how often it has been
+spent rather than asking whether it is, and a restarted task asks before it
+sends anything (#1182, the three reviews of #1251).
 
 **Translation.** `BackKeyLight` and `PhoneCallDetect` become `DoorbellPressed`;
 `CrossLineDetection`/`CrossRegionDetection` with an `ObjectType` also fire
