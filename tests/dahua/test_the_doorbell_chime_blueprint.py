@@ -137,12 +137,15 @@ def test_the_defaults_are_one_play_as_an_announcement(blueprint):
 
 
 def test_the_readme_links_to_where_the_file_is():
+    """Every import button, not only the first: the README has one in the
+    Blueprints section near the top and one in the doorbell section."""
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    link = re.search(r"blueprint_import/\?blueprint_url=(\S+?)\)", readme)
+    links = re.findall(r"blueprint_import/\?blueprint_url=(\S+?)\)", readme)
 
-    assert link, "the README has no import link for the blueprint"
-    assert link.group(1) == (
-        "https%3A%2F%2Fgithub.com%2Frroller%2Fdahua%2Fblob%2Fmain%2F"
-        + PATH.replace("/", "%2F")
-    )
+    assert len(links) == 2, "the README's import links for the blueprint"
+    for link in links:
+        assert link == (
+            "https%3A%2F%2Fgithub.com%2Frroller%2Fdahua%2Fblob%2Fmain%2F"
+            + PATH.replace("/", "%2F")
+        )
     assert (ROOT / PATH).is_file()

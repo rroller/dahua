@@ -49,6 +49,19 @@ Why not use the Amcrest integration already provided by Home Assistant? The Amcr
   Assistant's Media browser under **Dahua**, by camera and then by day, and play back
   in the dashboard. See [Recordings](#recordings).
 
+## Blueprints
+
+Ready-made automations. The button imports one into Home Assistant, which then
+asks for the devices to use.
+
+### Doorbell chime on your speakers
+
+Plays a sound of your choice on the speakers you pick when a doorbell's **Button
+Pressed** sensor turns on, as many times as you set. See
+[A chime on your own speakers](#a-chime-on-your-own-speakers) for each setting.
+
+[![Import the blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frroller%2Fdahua%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fdahua%2Fdoorbell_chime.yaml)
+
 ## Installation
 
 If you want live-streaming, make sure to add the following to your config.yaml:
