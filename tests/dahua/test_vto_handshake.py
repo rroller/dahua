@@ -20,6 +20,8 @@ import asyncio
 import json
 import logging
 
+import pytest
+
 from custom_components.dahua.vto import DahuaVTOClient
 
 HEADER_SIZE = 32
@@ -79,6 +81,9 @@ def _sent(client):
 
 def _requests_for(client, method):
     return [message for message in _sent(client) if message.get("method") == method]
+
+
+pytestmark = pytest.mark.usefixtures("no_reply_deadline_left_running")
 
 
 def _client(events=None):

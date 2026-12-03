@@ -25,6 +25,8 @@ import pytest
 
 from custom_components.dahua.vto import DahuaVTOClient
 
+pytestmark = pytest.mark.usefixtures("no_reply_deadline_left_running")
+
 HOST = "10.0.0.7"
 USERNAME = "admin"
 PASSWORD = "not-a-real-password"

@@ -17,7 +17,11 @@ handle_device_type share the params-shape assumption and are covered here too.
 import json
 import logging
 
+import pytest
+
 from custom_components.dahua.vto import DahuaVTOClient
+
+pytestmark = pytest.mark.usefixtures("no_reply_deadline_left_running")
 
 HOST = "10.0.0.7"
 USERNAME = "admin"

@@ -68,6 +68,10 @@ def _dhcp_handler(monkeypatch, identity=None, serial_entries=(), address_match=N
         return {"type": "form", "step_id": "user"}
 
     handler.async_set_unique_id = _set_unique_id
+    # Home Assistant's own question, "does an entry hold this id". Answered by
+    # the real thing in test_an_ignored_discovery_stays_ignored.py; no entry
+    # exists in these.
+    handler._abort_if_unique_id_configured = lambda: None
     handler._async_entries_for_serial = _entries_for_serial
     handler._async_abort_entries_match = _abort_entries_match
     handler.async_abort = _abort

@@ -246,3 +246,27 @@ def _clear_refused_controls():
     forget()
     yield
     forget()
+
+
+@pytest.fixture
+def no_reply_deadline_left_running(monkeypatch):
+    """Stop the reply deadline of every doorbell client a test leaves waiting.
+
+    Sending a login step or a keepalive arms a timer for the answer (#1255),
+    and tests that drive the DHIP client stop part way through a
+    conversation. Home Assistant fails a test that ends with a timer pending.
+    Asked for by name, so a test about the deadline itself is not touched.
+    """
+    from custom_components.dahua.vto import DahuaVTOClient
+
+    waiting = []
+    arm = DahuaVTOClient._expect_a_reply
+
+    def _arm_and_remember(self, what, request_id):
+        waiting.append(self)
+        arm(self, what, request_id)
+
+    monkeypatch.setattr(DahuaVTOClient, "_expect_a_reply", _arm_and_remember)
+    yield
+    for client in waiting:
+        client._stop_expecting_a_reply()
