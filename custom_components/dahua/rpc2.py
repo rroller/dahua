@@ -21,7 +21,7 @@ _PARAMS_UNSET = object()
 # asked before the list is given up as endless. 5,000 files is a clip every
 # seventeen seconds for a day.
 FIND_RECORDINGS_PAGE = 100
-FIND_RECORDINGS_MAX_PAGES = 50
+FIND_RECORDINGS_MAX_FILES = 5000
 
 # The one method every other call depends on. Named here because a refusal of
 # it has to be told apart from a refusal of whatever the caller asked for, and
@@ -871,9 +871,16 @@ class DahuaRpc2Client:
           the report. The order returned is made here, by `StartTime`.
         - **So the cap cannot be applied while reading.** With the oldest
           first, stopping at max_results kept the oldest files and dropped
-          the newest. The whole window is read, up to
-          `FIND_RECORDINGS_MAX_PAGES` pages, then sorted, then capped, so
+          the newest. The whole window is read, then sorted, then capped, so
           what a cap drops is the oldest.
+
+        The read is bounded by what it has found, not by how many pages it
+        took: pages of 8 are pages of 8, and a page count stopped 600 files
+        at 400 (the review of #1268). It stops at
+        `FIND_RECORDINGS_MAX_FILES` files, or on a page holding no file it
+        has not already seen, which is a finder repeating itself; that page
+        is not kept. Every page that does not stop it adds at least one new
+        file, so the number of pages is bounded too.
         """
         if not self._session_id:
             await self.login()
@@ -904,7 +911,8 @@ class DahuaRpc2Client:
                 },
             )
             records: list[dict] = []
-            for _page in range(FIND_RECORDINGS_MAX_PAGES):
+            seen: set[tuple] = set()
+            while True:
                 # findNextFile returns result=false with no more files, which is
                 # the end of the list, not a device refusal; do not let that
                 # raise through request's verify_result.
@@ -918,15 +926,34 @@ class DahuaRpc2Client:
                 infos = params.get("infos") or []
                 if not infos:
                     break
-                records.extend(info for info in infos if isinstance(info, dict))
-            else:
-                _LOGGER.warning(
-                    "The recorder at %s was still listing recordings after %s "
-                    "files, so the list stops there and may be missing the "
-                    "newest ones",
-                    self._base,
-                    len(records),
-                )
+                page = [info for info in infos if isinstance(info, dict)]
+                keys = {
+                    (
+                        info.get("FilePath"),
+                        info.get("StartTime"),
+                        info.get("EndTime"),
+                    )
+                    for info in page
+                }
+                if keys <= seen:
+                    _LOGGER.warning(
+                        "The recorder at %s answered a page of recordings it "
+                        "had already listed, so the list stops at %s files",
+                        self._base,
+                        len(records),
+                    )
+                    break
+                seen |= keys
+                records.extend(page)
+                if len(records) >= FIND_RECORDINGS_MAX_FILES:
+                    _LOGGER.warning(
+                        "The recorder at %s was still listing recordings after "
+                        "%s files, so the list stops there and may be missing "
+                        "the newest ones",
+                        self._base,
+                        len(records),
+                    )
+                    break
             # sorted() is stable, so files that start in the same second keep
             # the device's own order.
             records.sort(

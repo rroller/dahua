@@ -46,9 +46,12 @@ class _Recorder:
 
     A page never holds more than was asked for. Once the sizes run out the
     last one repeats, so a recorder with files left never falls silent early.
+
+    `endless="repeating"` answers the same page for ever; `endless="new"`
+    makes up a new file for every slot, for ever.
     """
 
-    def __init__(self, files, page_sizes, endless=False):
+    def __init__(self, files, page_sizes, endless=None):
         self.files = sorted(files, key=lambda f: f["StartTime"])
         self.page_sizes = list(page_sizes)
         self.endless = endless
@@ -66,8 +69,11 @@ class _Recorder:
             self.page_sizes.pop(0) if len(self.page_sizes) > 1 else self.page_sizes[0]
         )
         size = min(size, json["params"]["count"])
-        if self.endless:
-            page = [self.files[0]] * size
+        if self.endless == "repeating":
+            page = self.files[:size]
+        elif self.endless == "new":
+            page = [_clip(self.sent + i) for i in range(size)]
+            self.sent += size
         else:
             page = self.files[self.sent : self.sent + size]
             self.sent += len(page)
@@ -133,10 +139,44 @@ async def test_the_list_ends_on_the_empty_page_and_the_finder_is_torn_down():
     assert recorder.methods[-2:] == ["mediaFileFind.close", "mediaFileFind.destroy"]
 
 
-async def test_a_recorder_that_never_stops_listing_is_stopped(caplog):
+async def test_many_short_pages_are_read_to_the_end():
+    """The review of #1268: 600 files in pages of 8 is 75 pages, and a limit
+    of 50 pages returned the oldest 400 with clip 599 still on the recorder."""
+    recorder = _Recorder([_clip(m) for m in range(600)], [8])
+
+    records = await _client(recorder).async_find_recordings(
+        0, "s", "e", max_results=3000
+    )
+
+    assert len(records) == 600
+    assert records[0]["FilePath"] == "/mnt/dvr/0599.dav"
+    assert recorder.methods.count("mediaFileFind.findNextFile") == 76
+    assert recorder.methods[-2:] == ["mediaFileFind.close", "mediaFileFind.destroy"]
+
+
+async def test_a_recorder_that_repeats_a_page_is_stopped(caplog):
     """A device answering the same page for ever must not hold the browse, or
-    the finder, for ever."""
-    recorder = _Recorder([_clip(0)], [100], endless=True)
+    the finder, for ever. The second, identical page is where it stops."""
+    recorder = _Recorder([_clip(m) for m in range(30)], [100], endless="repeating")
+
+    with caplog.at_level(logging.WARNING):
+        records = await _client(recorder).async_find_recordings(
+            0, "s", "e", max_results=3000
+        )
+
+    assert recorder.methods.count("mediaFileFind.findNextFile") == 2
+    assert len(records) == 30
+    assert recorder.methods[-2:] == ["mediaFileFind.close", "mediaFileFind.destroy"]
+    said = [
+        r.getMessage() for r in caplog.records if "already listed" in r.getMessage()
+    ]
+    assert len(said) == 1
+    assert "u" != said[0] and "p" not in said[0].split(), "no credential in it"
+
+
+async def test_a_recorder_that_never_runs_out_is_stopped(caplog):
+    """Every page new, for ever: stopped at the file limit, once warned."""
+    recorder = _Recorder([_clip(0)], [100], endless="new")
 
     with caplog.at_level(logging.WARNING):
         records = await _client(recorder).async_find_recordings(
@@ -144,12 +184,11 @@ async def test_a_recorder_that_never_stops_listing_is_stopped(caplog):
         )
 
     asked = recorder.methods.count("mediaFileFind.findNextFile")
-    assert asked == rpc2_module.FIND_RECORDINGS_MAX_PAGES
+    assert asked == rpc2_module.FIND_RECORDINGS_MAX_FILES // 100
     assert len(records) == 3000
-    assert recorder.methods[-1] == "mediaFileFind.destroy"
+    assert recorder.methods[-2:] == ["mediaFileFind.close", "mediaFileFind.destroy"]
     said = [r.getMessage() for r in caplog.records if "still listing" in r.getMessage()]
     assert len(said) == 1
-    assert "u" != said[0] and "p" not in said[0].split(), "no credential in it"
 
 
 async def test_a_list_that_ends_in_time_says_nothing(caplog):
@@ -158,13 +197,12 @@ async def test_a_list_that_ends_in_time_says_nothing(caplog):
     with caplog.at_level(logging.WARNING):
         await _client(recorder).async_find_recordings(0, "s", "e")
 
-    assert [r for r in caplog.records if "still listing" in r.getMessage()] == []
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 def test_a_day_in_the_browser_asks_for_more_than_the_finders_default():
     """200 files is fewer than a camera recording a file per event makes."""
     assert media_source_module._CLIPS_PER_DAY >= 3000
     assert (
-        media_source_module._CLIPS_PER_DAY
-        <= rpc2_module.FIND_RECORDINGS_PAGE * rpc2_module.FIND_RECORDINGS_MAX_PAGES
+        media_source_module._CLIPS_PER_DAY <= rpc2_module.FIND_RECORDINGS_MAX_FILES
     ), "or the cap could never be reached and says nothing true"

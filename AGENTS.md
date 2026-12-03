@@ -373,7 +373,10 @@ a device that does not answer leaves the numbering alone rather than guessing
   another recorder answers pages shorter than asked while files remain
   (#1265). So `async_find_recordings` reads until an empty page, sorts by
   `StartTime` itself, and only then applies the cap; capping while reading
-  kept the oldest files and dropped the newest.
+  kept the oldest files and dropped the newest. The read is bounded by
+  files read (`FIND_RECORDINGS_MAX_FILES`) and stops on a page with
+  nothing new, never by a page count: short pages made a 50-page limit drop
+  the newest 200 of 600 files.
 - The siren turns itself off after 10 to 15 seconds. That is the hardware.
 
 ## Custom Instructions
