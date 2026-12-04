@@ -70,6 +70,7 @@ WAS = {
     ("time", "profile_night_start"): "Profile night start",
     ("text", "channel_title"): "Channel Title",
     ("text", "custom_title"): "Custom Title",
+    ("select", "doorbell_chime"): "Doorbell chime",
     ("select", "exposure_anti_flicker"): "Image exposure anti-flicker",
     # Renamed on purpose, from "{format_type} format {format_index} audio
     # source": the streams take the names the camera entities already use.

@@ -136,6 +136,10 @@ class _Coordinator:
     def supports_lighting_schemes(self):
         return False
 
+    def supports_doorbell_chime(self):
+        """A camera, so no chime (#1258)."""
+        return False
+
     def supports_security_light(self):
         return False
 
@@ -665,6 +669,10 @@ class _SetupCoordinator(_Coordinator):
         return False
 
     def supports_lighting_schemes(self):
+        return False
+
+    def supports_doorbell_chime(self):
+        """A camera, so no chime (#1258)."""
         return False
 
     def is_indoor_monitor(self):

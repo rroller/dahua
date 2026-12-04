@@ -419,6 +419,14 @@
             "day_night_mode": {
                 "name": "Day/Night Mode"
             },
+            "doorbell_chime": {
+                "name": "Doorbell chime",
+                "state": {
+                    "mechanical": "Mechanical",
+                    "digital": "Digital",
+                    "none": "None"
+                }
+            },
             "exposure_anti_flicker": {
                 "name": "Image exposure anti-flicker",
                 "state": {

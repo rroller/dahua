@@ -1182,6 +1182,7 @@ Profile | Which day/night lighting profile the camera is using right now. Useful
 Select |  Description |
 :------------ | :------------ |
 Security Light | On a doorbell, sets the light to off, on, or strobe. A doorbell's light has three states rather than two, which is why it is a select and not a switch
+Doorbell chime | On a doorbell, which chime it rings when the button is pressed: Mechanical, Digital or None. None silences the chime and nothing else, so the press still reaches Home Assistant. Choosing Mechanical in the Amcrest app puts the chime back too. Measured on an AD410; only created on a doorbell that reports the setting (#1258)
 Preset Position | Moves a PTZ camera to one of its stored preset positions, and reports the one it is at. Only created on cameras that report presets
 Day/Night Mode | The camera's colour mode: Color, BlackWhite, or Auto (which Dahua also calls Brightness). Readable as well as settable, which is what makes it possible to notice a camera that changed mode by itself, such as one reverting to Auto after a power cut and then rendering black and white at night
 Profile Management | Normal, Full Time Day, Full Time Night or Schedule, on channels that report a supported profile-management configuration. Uses the camera's stored schedule; compatible channels expose the time controls described below

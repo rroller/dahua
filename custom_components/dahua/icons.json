@@ -49,6 +49,9 @@
             "exposure_anti_flicker": {
                 "default": "mdi:flash"
             },
+            "doorbell_chime": {
+                "default": "mdi:bell-ring-outline"
+            },
             "lighting_scheme": {
                 "default": "mdi:lightbulb-auto"
             },
