@@ -79,14 +79,18 @@ async def test_it_collects_records_and_tears_the_finder_down():
         0, "2026-10-04 00:00:00", "2026-10-04 23:59:59"
     )
 
-    assert records == [R1, R2]
+    # Newest first, whatever order the device listed them in (#1265).
+    assert records == [R2, R1]
     session = client._session
     assert session.methods[0] == "mediaFileFind.factory.create"
     assert session.methods[1] == "mediaFileFind.findFile"
     assert session.methods[-1] == "mediaFileFind.destroy"
     assert "mediaFileFind.close" in session.methods
-    # A short list ends the loop in one findNextFile, not a second empty read.
-    assert session.methods.count("mediaFileFind.findNextFile") == 1
+    # Two: the list, then the empty page that ends it. It used to stop at the
+    # short page and save the second read, and that shortcut is what cut a
+    # full day off at 04:00 on a recorder whose short page is not its last
+    # (#1265).
+    assert session.methods.count("mediaFileFind.findNextFile") == 2
 
 
 async def test_the_find_carries_the_channel_the_window_and_the_object():
@@ -143,9 +147,15 @@ async def test_it_pages_past_a_single_read_up_to_the_cap():
 
     def paged():
         calls["n"] += 1
+        # Distinct files: a repeated one is kept once (the second review of
+        # #1268), so 100 copies of one file would be one file.
         if calls["n"] == 1:
-            return {"result": True, "params": {"infos": [dict(R1) for _ in range(100)]}}
-        return {"result": True, "params": {"infos": [dict(R2) for _ in range(5)]}}
+            first = [dict(R1, FilePath="/mnt/dvr/a%03d.dav" % i) for i in range(100)]
+            return {"result": True, "params": {"infos": first}}
+        if calls["n"] == 2:
+            second = [dict(R2, FilePath="/mnt/dvr/b%03d.dav" % i) for i in range(5)]
+            return {"result": True, "params": {"infos": second}}
+        return {"result": True, "params": {"found": 0, "infos": []}}
 
     client = _client(
         {
@@ -160,7 +170,8 @@ async def test_it_pages_past_a_single_read_up_to_the_cap():
     records = await client.async_find_recordings(0, "s", "e", max_results=200)
 
     assert len(records) == 105
-    assert client._session.methods.count("mediaFileFind.findNextFile") == 2
+    # Three: the short page is not taken as the end (#1265), the empty one is.
+    assert client._session.methods.count("mediaFileFind.findNextFile") == 3
 
 
 async def test_no_finder_object_raises_before_any_find():

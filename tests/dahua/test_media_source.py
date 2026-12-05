@@ -43,6 +43,7 @@ class _Client:
 
     async def async_find_recordings(self, channel, start, end, max_results=200):
         self.find_calls.append((channel, start, end))
+        self.asked_for = max_results
         return self._records
 
     def get_rtsp_playback_url(self, channel_number, start, end):
@@ -169,6 +170,8 @@ async def test_a_day_lists_clips_from_the_finder():
     assert coord.client.find_calls == [
         (0, "2026-10-04 00:00:00", "2026-10-04 23:59:59")
     ]
+    # The whole day, not the finder's default of 200 files (#1265).
+    assert coord.client.asked_for == 3000
     assert [child.title for child in clips.children] == [
         "12:00:00 - 13:00:00  Continuous",
         "13:00:00 - 14:00:00  Event",

@@ -17,6 +17,12 @@ from custom_components.dahua.ivs import ivs_rule_index
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 _PARAMS_UNSET = object()
 
+# How many files one findNextFile is asked for, and how many times it is
+# asked before the list is given up as endless. 5,000 files is a clip every
+# seventeen seconds for a day.
+FIND_RECORDINGS_PAGE = 100
+FIND_RECORDINGS_MAX_FILES = 5000
+
 # The one method every other call depends on. Named here because a refusal of
 # it has to be told apart from a refusal of whatever the caller asked for, and
 # a handler comparing against its own copy of the string would drift.
@@ -852,8 +858,32 @@ class DahuaRpc2Client:
         (measured: condition.Channel 0 returned the device's channel 0). The
         times are Dahua's own "YYYY-MM-DD HH:MM:SS" form. Returns the raw info
         records (FilePath, StartTime, EndTime, Type, Length, Flags, ...), newest
-        first, capped at max_results so a month of continuous recording cannot
-        pull an unbounded list into a browse call.
+        first, capped at max_results.
+
+        Three things a device does that this must not trust (#1265):
+
+        - **A short page is not the last page.** One recorder answers fewer
+          files than it was asked for while more remain, and stopping there
+          listed 00:00 to 04:00 of a full day. Only a page with no files, or
+          `result: false`, is the end.
+        - **`Order` is not honoured.** A DHI-NVR5464 lists oldest first under
+          both "Descent" and "Ascent" (measured), and so does the recorder in
+          the report. The order returned is made here, by `StartTime`.
+        - **So the cap cannot be applied while reading.** With the oldest
+          first, stopping at max_results kept the oldest files and dropped
+          the newest. The whole window is read, then sorted, then capped, so
+          what a cap drops is the oldest.
+
+        The read is bounded by what it has found, not by how many pages it
+        took: pages of 8 are pages of 8, and a page count stopped 600 files
+        at 400 (the review of #1268). A file is kept the first time it is
+        listed; a repeat is dropped wherever it appears, alone or beside new
+        files, so it can neither push a distinct file out of the cap nor
+        count towards the limit (the second review of #1268). It stops at
+        `FIND_RECORDINGS_MAX_FILES` distinct files, or on a page that adds
+        none, which is a finder repeating itself. Every page that does not
+        stop it adds at least one new file, so the number of pages is
+        bounded too.
         """
         if not self._session_id:
             await self.login()
@@ -884,22 +914,57 @@ class DahuaRpc2Client:
                 },
             )
             records: list[dict] = []
-            while len(records) < max_results:
-                want = min(100, max_results - len(records))
+            seen: set[tuple] = set()
+            while True:
                 # findNextFile returns result=false with no more files, which is
                 # the end of the list, not a device refusal; do not let that
                 # raise through request's verify_result.
                 got = await self.request(
                     method="mediaFileFind.findNextFile",
                     object_id=object_id,
-                    params={"count": want},
+                    params={"count": FIND_RECORDINGS_PAGE},
                     verify_result=False,
                 )
                 params = got.get("params") or {}
                 infos = params.get("infos") or []
-                records.extend(info for info in infos if isinstance(info, dict))
-                if not infos or len(infos) < want:
+                if not infos:
                     break
+                added = 0
+                for info in infos:
+                    if not isinstance(info, dict):
+                        continue
+                    key = (
+                        info.get("FilePath"),
+                        info.get("StartTime"),
+                        info.get("EndTime"),
+                    )
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    records.append(info)
+                    added += 1
+                if not added:
+                    _LOGGER.warning(
+                        "The recorder at %s answered a page of recordings it "
+                        "had already listed, so the list stops at %s files",
+                        self._base,
+                        len(records),
+                    )
+                    break
+                if len(records) >= FIND_RECORDINGS_MAX_FILES:
+                    _LOGGER.warning(
+                        "The recorder at %s was still listing recordings after "
+                        "%s files, so the list stops there and may be missing "
+                        "the newest ones",
+                        self._base,
+                        len(records),
+                    )
+                    break
+            # sorted() is stable, so files that start in the same second keep
+            # the device's own order.
+            records.sort(
+                key=lambda info: str(info.get("StartTime") or ""), reverse=True
+            )
             return records[:max_results]
         finally:
             for method in ("mediaFileFind.close", "mediaFileFind.destroy"):
