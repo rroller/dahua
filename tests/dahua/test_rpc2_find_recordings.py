@@ -147,10 +147,14 @@ async def test_it_pages_past_a_single_read_up_to_the_cap():
 
     def paged():
         calls["n"] += 1
+        # Distinct files: a repeated one is kept once (the second review of
+        # #1268), so 100 copies of one file would be one file.
         if calls["n"] == 1:
-            return {"result": True, "params": {"infos": [dict(R1) for _ in range(100)]}}
+            first = [dict(R1, FilePath="/mnt/dvr/a%03d.dav" % i) for i in range(100)]
+            return {"result": True, "params": {"infos": first}}
         if calls["n"] == 2:
-            return {"result": True, "params": {"infos": [dict(R2) for _ in range(5)]}}
+            second = [dict(R2, FilePath="/mnt/dvr/b%03d.dav" % i) for i in range(5)]
+            return {"result": True, "params": {"infos": second}}
         return {"result": True, "params": {"found": 0, "infos": []}}
 
     client = _client(

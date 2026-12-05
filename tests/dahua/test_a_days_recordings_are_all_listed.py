@@ -191,6 +191,79 @@ async def test_a_recorder_that_never_runs_out_is_stopped(caplog):
     assert len(said) == 1
 
 
+class _Pages:
+    """Answers exactly `pages`, in order, then an empty page for ever."""
+
+    def __init__(self, pages):
+        self.pages = list(pages)
+        self.calls = []
+
+    async def post(self, url, json):  # noqa: A002 - matches aiohttp's name
+        method = json["method"]
+        self.calls.append(method)
+        if method == "mediaFileFind.factory.create":
+            return _Resp({"result": 7})
+        if method != "mediaFileFind.findNextFile":
+            return _Resp({"result": True})
+        page = self.pages.pop(0) if self.pages else []
+        return _Resp({"result": True, "params": {"found": len(page), "infos": page}})
+
+
+async def test_a_page_that_repeats_one_clip_beside_a_new_one_keeps_each_once():
+    """The second review of #1268, exactly: pages [0, 1] and [1, 2], then
+    nothing. With a limit of three, the three distinct clips fit, and the
+    repeated 1 had pushed clip 0 out, returning [2, 1, 1]."""
+    recorder = _Pages([[_clip(0), _clip(1)], [_clip(1), _clip(2)]])
+
+    records = await _client(recorder).async_find_recordings(0, "s", "e", max_results=3)
+
+    assert [r["FilePath"] for r in records] == [
+        "/mnt/dvr/0002.dav",
+        "/mnt/dvr/0001.dav",
+        "/mnt/dvr/0000.dav",
+    ]
+    assert (
+        recorder.calls.count("mediaFileFind.findNextFile") == 3
+    ), "a page with one new clip is progress, so the read goes on to the end"
+
+
+async def test_a_clip_listed_twice_on_one_page_is_kept_once():
+    recorder = _Pages([[_clip(0), _clip(1), _clip(1)]])
+
+    records = await _client(recorder).async_find_recordings(0, "s", "e")
+
+    assert [r["FilePath"] for r in records] == [
+        "/mnt/dvr/0001.dav",
+        "/mnt/dvr/0000.dav",
+    ]
+
+
+async def test_repeats_do_not_spend_the_file_limit(caplog):
+    """Pages of 100 that each start with the last clip of the page before:
+    99 new clips a page. 4,990 distinct clips fit under the 5,000 limit,
+    but counted with their repeats they are over it, and the newest were
+    lost behind a "still listing" warning."""
+    distinct = rpc2_module.FIND_RECORDINGS_MAX_FILES - 10
+    clips = [_clip(m) for m in range(distinct)]
+    pages = [clips[0:100]]
+    start = 99
+    while start < distinct - 1:
+        pages.append(clips[start : start + 100])
+        start += 99
+    assert sum(len(p) for p in pages) > rpc2_module.FIND_RECORDINGS_MAX_FILES
+    recorder = _Pages(pages)
+
+    with caplog.at_level(logging.WARNING):
+        records = await _client(recorder).async_find_recordings(
+            0, "s", "e", max_results=distinct
+        )
+
+    assert len(records) == distinct
+    assert len({r["FilePath"] for r in records}) == distinct
+    assert records[0]["FilePath"] == clips[-1]["FilePath"], "the newest is kept"
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
 async def test_a_list_that_ends_in_time_says_nothing(caplog):
     recorder = _Recorder([_clip(m) for m in range(145)], [100, 37, 8])
 

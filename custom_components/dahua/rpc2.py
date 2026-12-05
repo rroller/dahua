@@ -876,11 +876,14 @@ class DahuaRpc2Client:
 
         The read is bounded by what it has found, not by how many pages it
         took: pages of 8 are pages of 8, and a page count stopped 600 files
-        at 400 (the review of #1268). It stops at
-        `FIND_RECORDINGS_MAX_FILES` files, or on a page holding no file it
-        has not already seen, which is a finder repeating itself; that page
-        is not kept. Every page that does not stop it adds at least one new
-        file, so the number of pages is bounded too.
+        at 400 (the review of #1268). A file is kept the first time it is
+        listed; a repeat is dropped wherever it appears, alone or beside new
+        files, so it can neither push a distinct file out of the cap nor
+        count towards the limit (the second review of #1268). It stops at
+        `FIND_RECORDINGS_MAX_FILES` distinct files, or on a page that adds
+        none, which is a finder repeating itself. Every page that does not
+        stop it adds at least one new file, so the number of pages is
+        bounded too.
         """
         if not self._session_id:
             await self.login()
@@ -926,16 +929,21 @@ class DahuaRpc2Client:
                 infos = params.get("infos") or []
                 if not infos:
                     break
-                page = [info for info in infos if isinstance(info, dict)]
-                keys = {
-                    (
+                added = 0
+                for info in infos:
+                    if not isinstance(info, dict):
+                        continue
+                    key = (
                         info.get("FilePath"),
                         info.get("StartTime"),
                         info.get("EndTime"),
                     )
-                    for info in page
-                }
-                if keys <= seen:
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    records.append(info)
+                    added += 1
+                if not added:
                     _LOGGER.warning(
                         "The recorder at %s answered a page of recordings it "
                         "had already listed, so the list stops at %s files",
@@ -943,8 +951,6 @@ class DahuaRpc2Client:
                         len(records),
                     )
                     break
-                seen |= keys
-                records.extend(page)
                 if len(records) >= FIND_RECORDINGS_MAX_FILES:
                     _LOGGER.warning(
                         "The recorder at %s was still listing recordings after "
