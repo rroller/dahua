@@ -49,6 +49,7 @@ WAS = {
     ("time", "profile_night_start"): "mdi:weather-sunset-down",
     ("text", "channel_title"): "mdi:format-title",
     ("text", "custom_title"): "mdi:text-box-outline",
+    ("select", "doorbell_chime"): "mdi:bell-ring-outline",
     ("select", "exposure_anti_flicker"): "mdi:flash",
     ("select", "lighting_scheme"): "mdi:lightbulb-auto",
     # New with the two VideoInOptions picture controls ported from the

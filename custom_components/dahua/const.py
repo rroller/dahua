@@ -47,6 +47,21 @@ EXPOSURE_ANTI_FLICKER_OPTIONS = tuple(EXPOSURE_ANTI_FLICKER_VALUE_BY_OPTION)
 EXPOSURE_ANTI_FLICKER_OPTION_BY_VALUE = {
     value: option for option, value in EXPOSURE_ANTI_FLICKER_VALUE_BY_OPTION.items()
 }
+# What the doorbell chime select writes to ExternalDoorBell, as (Type, Time)
+# (#1258). Each pair is one a doorbell has been seen to hold and act on,
+# measured on an AD410 by @prashker: Mechanical is what the Amcrest app
+# writes and puts back, Digital is the app's write with its 5 second option,
+# and Type -1 silenced the mechanical chime while the press still reached
+# Home Assistant. `Enable` is not written: false left the chime ringing, so
+# it decides nothing.
+DOORBELL_CHIME_WRITES = {"mechanical": (1, 0), "digital": (2, 5), "none": (-1, 0)}
+DOORBELL_CHIME_OPTIONS = tuple(DOORBELL_CHIME_WRITES)
+# Read by Type alone: the device answers it as text, and Time is the digital
+# chime's length rather than which chime it is.
+DOORBELL_CHIME_OPTION_BY_TYPE = {
+    str(chime_type): option
+    for option, (chime_type, _seconds) in DOORBELL_CHIME_WRITES.items()
+}
 # This profile Mode mapping is separate from VideoInOptions.ExposureMode. Keep
 # the accepted values explicit; an unrecognized value is never inferred as Manual.
 EXPOSURE_MODE_VALUE_BY_OPTION = {
@@ -277,6 +292,8 @@ BACKED_UP_TABLES = (
     "ChannelTitle",
     "DisableEventNotify",
     "DisableLinkage",
+    # The doorbell chime the chime select writes (#1258).
+    "ExternalDoorBell",
     "FloodLightMode",
     # The AI tour plan the tour switch starts and stops (#1051). The switch
     # writes only Enable, but the backup takes the table, so a restore brings

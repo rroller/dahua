@@ -92,6 +92,7 @@ from .const import (
     UPDATE,
     TIME,
     TEXT,
+    DOORBELL_CHIME_OPTION_BY_TYPE,
     EXPOSURE_ANTI_FLICKER_OPTION_BY_VALUE,
     EXPOSURE_ANTI_FLICKER_VALUE_BY_OPTION,
     EXPOSURE_COMPENSATION_MAX,
@@ -215,6 +216,12 @@ EVENT_NOTIFY_ENABLE = "table.DisableEventNotify.Enable"
 # and T2UServer is a different feature: turning that one off does not stop a
 # DMSS call (#591).
 CLOUD_CONNECTION_ENABLE = "table.VSP_PaaS.Enable"
+
+# The keys the doorbell chime select reads (#1258), and the first is the one
+# its probe judges on. Unindexed, measured on an AD410: a doorbell has one
+# chime output, and `table.ExternalDoorBell.Type=1` is the whole address.
+DOORBELL_CHIME_TYPE = "table.ExternalDoorBell.Type"
+DOORBELL_CHIME_TIME = "table.ExternalDoorBell.Time"
 
 # The one key the AI tour switch reads, per channel. IntelliTour is indexed by
 # channel and a channel with no tour plan is reported as a null row rather than
@@ -1522,6 +1529,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # On the class for the same reason as the line above.
     _supports_cloud_connection: bool = False
 
+    # Whether this doorbell reports the key the chime select reads (#1258).
+    # On the class for the same reason as the line above.
+    _supports_doorbell_chime: bool = False
+
     # Whether the device said it has an audio output (#177). On the class for
     # the same reason as the line above.
     _supports_audio_output: bool = False
@@ -1649,6 +1660,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         self._supports_disarming_linkage = False
         self._supports_event_notifications = False
         self._supports_cloud_connection = False
+        self._supports_doorbell_chime = False
         self._supports_audio_output = False
         self._supports_intelli_tour = False
         # What the device's own cloud OTA check last found, read from its
@@ -2595,6 +2607,39 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         """Whether a cloud table turned up that was missed at setup."""
         already = self._supports_cloud_connection
         return await self._async_probe_cloud_connection() and not already
+
+    async def _async_probe_doorbell_chime(self) -> bool:
+        """Ask a doorbell for its chime table, and judge on the key (#1258).
+
+        Only a doorbell is asked. Nothing else has a chime to silence, and
+        the table is absent from the two other devices measured, a
+        DHI-NVR5464 (403 `Authority:check failure`) and a VTO2000A (500
+        `Error`), so asking every camera and every recorder channel would buy
+        a refusal each. `async_get_config` turns either into {}, which is why
+        the judgment is on the key the select reads rather than on whether
+        the read raised. Measured with the key on an AD410 by @prashker.
+        """
+        if not self.is_doorbell():
+            self._supports_doorbell_chime = False
+            return False
+        try:
+            table = await self.client.async_get_external_doorbell()
+        except PROBE_FAILED as probe_error:
+            self._note_probe_refusal("doorbell_chime", probe_error)
+            self._supports_doorbell_chime = False
+            return False
+        self._note_probe_answered("doorbell_chime")
+        self._supports_doorbell_chime = DOORBELL_CHIME_TYPE in table
+        _LOGGER.debug(
+            "Device supports a doorbell chime select=%s",
+            self._supports_doorbell_chime,
+        )
+        return self._supports_doorbell_chime
+
+    async def _async_retry_doorbell_chime(self) -> bool:
+        """Whether a chime table turned up that was missed at setup."""
+        already = self._supports_doorbell_chime
+        return await self._async_probe_doorbell_chime() and not already
 
     def _talk_follows_the_audio_output(self) -> bool:
         """Whether this device is one whose own answer decides the talk button.
@@ -3991,6 +4036,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 # white-light override (#1204: nine scenes, three profiles).
                 if self._wanted_by(SELECT):
                     await self._async_probe_lighting_schemes()
+                    # A doorbell's chime (#1258). The probe asks only a
+                    # doorbell, so a camera or a recorder costs nothing.
+                    await self._async_probe_doorbell_chime()
 
                 # Checking privacy mode (LeLensMask) support. This is RPC2 only and many models lack it.
                 # Deliberately broader than PROBE_FAILED: a camera without LeLensMask answers with an
@@ -4233,6 +4281,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 coros.append(
                     asyncio.ensure_future(self._async_fetch_cloud_connection())
                 )
+            if self._supports_doorbell_chime and self._wanted_by(SELECT):
+                coros.append(asyncio.ensure_future(self._async_fetch_doorbell_chime()))
             if self._supports_intelli_tour and self._wanted_by(SWITCH):
                 coros.append(asyncio.ensure_future(self._async_fetch_intelli_tour()))
             if self.supports_alarm_output() and self._wanted_by(SWITCH):
@@ -6068,6 +6118,35 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             value = (getattr(self, "data", None) or {}).get(CLOUD_CONNECTION_ENABLE)
         return None if value is None else {CLOUD_CONNECTION_ENABLE: value}
 
+    async def _async_fetch_doorbell_chime(self) -> dict | None:
+        """Poll the doorbell's chime, keeping the two keys the select reads.
+
+        Wrapped for the reason every read here is: the gather has no
+        `return_exceptions`, so one refused read would fail the whole refresh
+        (#1006, #1024). A read that says nothing carries the previous answer,
+        so a momentary refusal does not show the chime as unknown.
+        """
+        try:
+            table = await self.client.async_get_external_doorbell()
+        except Exception as exception:  # pylint: disable=broad-except
+            _LOGGER.debug(
+                "Could not read the doorbell chime on %s",
+                self._address,
+                exc_info=exception,
+            )
+            table = {}
+        source = (
+            table
+            if DOORBELL_CHIME_TYPE in table
+            else (getattr(self, "data", None) or {})
+        )
+        kept = {
+            key: source[key]
+            for key in (DOORBELL_CHIME_TYPE, DOORBELL_CHIME_TIME)
+            if key in source
+        }
+        return kept or None
+
     async def _async_fetch_intelli_tour(self) -> dict | None:
         """Poll this channel's tour flag, and keep nothing else from the table.
 
@@ -7465,6 +7544,21 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     def is_cloud_connection_enabled(self) -> bool:
         """Whether the device's cloud connection is switched on."""
         return str(self.data.get(CLOUD_CONNECTION_ENABLE, "")).lower() == "true"
+
+    def supports_doorbell_chime(self) -> bool:
+        """Whether this doorbell reports the key the chime select reads."""
+        return self._supports_doorbell_chime
+
+    def get_doorbell_chime(self) -> str | None:
+        """Which chime the doorbell rings, or None for a Type not measured.
+
+        None rather than a guess: a value no option writes would otherwise
+        show as one that was chosen.
+        """
+        value = (self.data or {}).get(DOORBELL_CHIME_TYPE)
+        if value is None:
+            return None
+        return DOORBELL_CHIME_OPTION_BY_TYPE.get(str(value).strip())
 
     def supports_intelli_tour(self) -> bool:
         """Whether this channel reports the key the AI tour switch reads."""
@@ -9347,6 +9441,7 @@ RETRYABLE_CAPABILITIES = {
     ]: DahuaDataUpdateCoordinator._async_retry_audio_in_denoise,
     "coaxial_control": DahuaDataUpdateCoordinator._async_retry_coaxial_control,
     "cloud_connection": DahuaDataUpdateCoordinator._async_retry_cloud_connection,
+    "doorbell_chime": DahuaDataUpdateCoordinator._async_retry_doorbell_chime,
     "intelli_tour": DahuaDataUpdateCoordinator._async_retry_intelli_tour,
     "cloud_upgrade": DahuaDataUpdateCoordinator._async_retry_cloud_upgrade,
     "channel_title": DahuaDataUpdateCoordinator._async_retry_channel_title,

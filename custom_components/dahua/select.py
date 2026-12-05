@@ -15,6 +15,8 @@ from . import dahua_utils, entry_coordinators
 from .client import vth_ring_tones
 from .const import (
     DOMAIN,
+    DOORBELL_CHIME_OPTIONS,
+    DOORBELL_CHIME_WRITES,
     EXPOSURE_ANTI_FLICKER_OPTIONS,
     EXPOSURE_ANTI_FLICKER_VALUE_BY_OPTION,
     VIDEO_COLOR_STYLE_OPTIONS,
@@ -160,6 +162,10 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
         # returns None rather than a list for both of those.
         if coordinator.supports_lighting_schemes():
             devices.append(DahuaLightingSchemeSelect(coordinator, entry))
+
+        # Only a doorbell that answered with the chime table (#1258).
+        if coordinator.supports_doorbell_chime():
+            devices.append(DahuaDoorbellChimeSelect(coordinator, entry))
 
         # The non-Amcrest SmartMotionDetect path only: it carries a Sensitivity
         # word, and supports_smart_motion_detection() is already the per-channel
@@ -769,6 +775,40 @@ class DahuaExposureAntiFlickerSelect(DahuaBaseEntity, SelectEntity):
         if option not in EXPOSURE_ANTI_FLICKER_VALUE_BY_OPTION:
             return
         await self._coordinator.async_set_exposure_anti_flicker(option)
+        await self._coordinator.async_refresh()
+
+
+class DahuaDoorbellChimeSelect(DahuaBaseEntity, SelectEntity):
+    """Which chime a doorbell rings on a press: mechanical, digital or none.
+
+    Asked for in #1258 by the owner of an AD410 whose old battery shuts the
+    doorbell down when the mechanical chime draws on it in the cold. None
+    silences the chime and nothing else: the press still reaches Home
+    Assistant, measured on that AD410. Choosing Mechanical in the Amcrest app
+    afterwards puts the defaults back, so the setting can be undone from
+    either side.
+    """
+
+    _attr_translation_key = "doorbell_chime"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_options: ClassVar[list[str]] = list(DOORBELL_CHIME_OPTIONS)
+
+    def __init__(self, coordinator: DahuaDataUpdateCoordinator, config_entry):
+        super().__init__(coordinator, config_entry)
+        self._coordinator = coordinator
+
+    @property
+    def unique_id(self):
+        return self._coordinator.get_serial_number() + "_doorbell_chime"
+
+    @property
+    def current_option(self):
+        return self._coordinator.get_doorbell_chime()
+
+    async def async_select_option(self, option: str) -> None:
+        if option not in DOORBELL_CHIME_WRITES:
+            return
+        await self._coordinator.client.async_set_doorbell_chime(option)
         await self._coordinator.async_refresh()
 
 

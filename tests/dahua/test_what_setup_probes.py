@@ -779,3 +779,42 @@ async def test_a_slow_source_probe_after_a_late_capability_is_asked_again(hass):
 
     assert coordinator.reads_video_in_day_night() is True
     assert coordinator.get_day_night_color() == "BlackWhite"
+
+
+# --- the doorbell chime (#1258) ---------------------------------------------
+#
+# Not a row in PROBES: that table drives every probe with `is_doorbell` off,
+# and this one asks only a doorbell, so a row there would pass without the
+# read ever being made.
+
+CHIME_READ = "async_get_external_doorbell"
+
+
+async def test_a_doorbell_is_asked_for_its_chime_at_setup(hass):
+    coordinator = _coordinator(hass)
+    coordinator.is_doorbell = lambda *a, **k: True
+    coordinator.client.SHAPED[CHIME_READ] = {"table.ExternalDoorBell.Type": "1"}
+
+    await coordinator._async_update_data()
+
+    assert coordinator.initialized is True
+    assert coordinator.supports_doorbell_chime() is True
+
+
+async def test_a_doorbell_that_refuses_the_chime_still_finishes_setup(hass):
+    coordinator = _coordinator(hass, refusing=CHIME_READ)
+    coordinator.is_doorbell = lambda *a, **k: True
+
+    await coordinator._async_update_data()
+
+    assert coordinator.initialized is True
+    assert coordinator.supports_doorbell_chime() is False
+    assert CHIME_READ in coordinator.client.asked
+
+
+async def test_a_camera_is_not_asked_for_a_chime_at_setup(hass):
+    coordinator = _coordinator(hass)
+
+    await coordinator._async_update_data()
+
+    assert CHIME_READ not in coordinator.client.asked

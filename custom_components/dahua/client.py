@@ -27,6 +27,7 @@ from .audio import (
 from .const import (
     ALL_EVENTS,
     DOMAIN,
+    DOORBELL_CHIME_WRITES,
     EXPOSURE_ANTI_FLICKER_OPTION_BY_VALUE,
     EXPOSURE_COMPENSATION_MAX,
     EXPOSURE_COMPENSATION_MIN,
@@ -6818,6 +6819,43 @@ class DahuaClient:
                 self._address,
             )
             return await self._rpc2_set_config_field("VSP_PaaS.Enable", bool(enabled))
+
+    async def async_get_external_doorbell(self) -> dict:
+        """Read the doorbell's chime table (#1258).
+
+        Measured by @prashker on an AD410, which answers
+
+            table.ExternalDoorBell.Enable=true
+            table.ExternalDoorBell.Time=0
+            table.ExternalDoorBell.Type=1
+
+        with a mechanical chime. Not every device has it: a VTO2000A answers
+        HTTP 500 with the body `Error`, and a DHI-NVR5464 answers 403
+        `Authority:check failure`, which is how that recorder says a table
+        does not exist. So the caller judges on the key, not on the read.
+
+        Through async_get_config, so a refusal arrives as {} rather than
+        raising into the poll's fan-out, which has no return_exceptions.
+        """
+        return await self.async_get_config("ExternalDoorBell")
+
+    async def async_set_doorbell_chime(self, option: str) -> dict:
+        """Choose which chime the doorbell rings, or none (#1258).
+
+        Writes Type and Time together, as one of the pairs in
+        `DOORBELL_CHIME_WRITES`, each of which an AD410 has been seen to hold.
+        Both fields rather than Type alone, because the digital chime's Time
+        is left behind otherwise: the app's own Mechanical writes Time=0.
+
+        The two fields are addressed one by one rather than writing the table
+        back, which an AD410 edits in place: @prashker's write of `Enable`
+        alone left Time and Type as they were.
+        """
+        if option not in DOORBELL_CHIME_WRITES:
+            raise ValueError("Unsupported doorbell chime")
+        chime_type, seconds = DOORBELL_CHIME_WRITES[option]
+        url = f"/cgi-bin/configManager.cgi?action=setConfig&ExternalDoorBell.Type={chime_type}&ExternalDoorBell.Time={seconds}"
+        return await self.get(url, verify_ok=True)
 
     async def async_get_intelli_tour(self) -> dict:
         """Read the AI tour plan table, every channel of it in one request.

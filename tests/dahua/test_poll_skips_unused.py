@@ -559,3 +559,24 @@ async def test_profile_schedule_does_not_fetch_when_time_platform_is_off():
     await coordinator._async_update_data()
 
     assert VIDEO_IN_MODE not in coordinator.client.calls
+
+
+CHIME = "async_get_external_doorbell"
+
+
+async def test_the_doorbell_chime_polls_only_for_its_select():
+    """#1258. Read where the probe found the table and the select platform is
+    on, and nowhere else."""
+    c = _coordinator()
+    c._supports_doorbell_chime = True
+    await c._async_update_data()
+    assert CHIME in c.client.calls
+
+    c = _coordinator(select=False)
+    c._supports_doorbell_chime = True
+    await c._async_update_data()
+    assert CHIME not in c.client.calls
+
+    c = _coordinator()
+    await c._async_update_data()
+    assert CHIME not in c.client.calls
