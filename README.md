@@ -146,7 +146,9 @@ look for rather than an exact route.
    `System` → `Safety` (or `Security`) → `System Service` → `CGI Service`.
    On some firmwares it is under `Local Settings` → `Security`.
    *How to tell:* open `http://<address>/cgi-bin/magicBox.cgi?action=getMachineName`
-   in a browser. A **404** means CGI is off. A login prompt means it is on.
+   in a browser. A **404** means CGI is off (or absent altogether on newer Wi-Fi
+   consumer models — see [If it will not connect](#if-it-will-not-connect)). A login
+   prompt means it is on.
 
 2. **Use an account on the device, not a cloud account.**
    The Dahua, Imou or Amcrest **app** login is a cloud account and will not work
@@ -337,13 +339,17 @@ The error on the form names the cause where it can. What each one means:
 
 Two cases the form cannot diagnose for you:
 
-- **Some devices have no local API at all.** Cloud-only Imou and Lechange models, and
-  some doorbells whose firmware moved to the cloud app, serve no `/cgi-bin/` API.
-  There is nothing this integration can do for those; ONVIF or the vendor's cloud
-  integration is the route -- and ONVIF needs
-  [its own user on the device](#onvif-needs-its-own-user) and
-  [delivers less than you would expect](#what-onvif-gave-one-recorder). A downgrade
-  to earlier firmware has restored the local API for some people.
+- **Some devices serve no HTTP `/cgi-bin/` API.** Newer consumer Wi-Fi Dahua models
+  (such as the Hero `DH-H5A` and Bullet `DH-F3D-PV` series), along with many Imou,
+  Lechange and cloud-app doorbells, ship without a web interface or `/cgi-bin/`
+  service, so there is nothing this HTTP-based integration can talk to.
+  - If the camera still answers on **TCP port `37777`** (Dahua's binary NetSDK port),
+    the separate [Open Dahua (Local NetSDK)](https://github.com/wojciehm/open-dahua-h5a)
+    integration in HACS drives that protocol locally without the cloud.
+  - Otherwise ONVIF or the vendor's cloud integration is the route -- and ONVIF needs
+    [its own user on the device](#onvif-needs-its-own-user) and
+    [delivers less than you would expect](#what-onvif-gave-one-recorder). A downgrade
+    to earlier firmware has restored the local HTTP API for some people.
 - **Cameras behind a recorder's own PoE ports** often sit on a private subnet, such
   as `10.1.1.x`, that Home Assistant cannot route to. Add them through the
   recorder's address and channel number instead of trying to reach them directly.
