@@ -137,6 +137,7 @@ from .host import (
     stream_lifetime,
 )
 from .illuminator_restore import IlluminatorRestoreStore, ChannelLightingSnapshotStore
+from .infrared import scheme_holding_infrared
 from .ivs import ivs_discovery_diagnostics, ivs_rule_index, ivs_rules_for_channel
 from .model_profiles import is_sdt4e425
 from .vto import DahuaVTOClient
@@ -8256,8 +8257,22 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         )
 
     def is_infrared_light_on(self) -> bool:
-        """returns true if the infrared light is on"""
-        return self.get_infrared_mode() == "Manual"
+        """Whether the infrared light is held on by its own row.
+
+        `Manual`, and not while the camera's illumination mode has taken the
+        emitter. Under Smart Dual Light the row stores `Manual` and the camera
+        goes on deciding the emitter itself (#1094), so reporting on there is
+        the claim `is_illuminator_on` already refuses to make for the white
+        light. Judged on the scenes the poll holds, for the profile of the row
+        the mode is read from; a channel that reports no scenes is judged on
+        the mode alone, as it always was.
+        """
+        if self.get_infrared_mode() != "Manual":
+            return False
+        row = self.get_infrared_v2_row()
+        if row is None:
+            return True
+        return scheme_holding_infrared(self.data, self._channel, row[0]) is None
 
     def get_infrared_bank(self) -> str:
         """The brightness bank this channel's infrared emitter uses."""

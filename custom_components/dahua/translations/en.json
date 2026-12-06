@@ -671,6 +671,9 @@
     "cancel_call_refused": {
             "message": "The doorbell would not cancel the call: {reason}"
         },
+        "infrared_held_by_lighting_scheme": {
+            "message": "{device} is set to Smart Dual Light ({scheme}), where the camera decides the infrared light itself. It would store {wanted} and the light would not change, so nothing was sent. Set the camera's illumination mode to Infrared first, with the Illumination mode control or in the camera's own settings."
+        },
         "infrared_write_already_refused": {
             "message": "{device} has already refused to change its infrared light, so Home Assistant did not ask again. Its mode and level are still read and shown. Reload the integration entry to try again after changing anything on the device."
         },

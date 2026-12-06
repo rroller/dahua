@@ -1,0 +1,344 @@
+"""Under Smart Dual Light the infrared row is a stored value, not a control.
+
+A dual-light camera has a setting, `LightingScheme`, that says which emitter it
+may use. `AIMode` is what its web page calls Smart Dual Light, and it is what
+these cameras ship on: the camera runs the infrared emitter itself and brings
+the white one in when it recognises something.
+
+Measured by @kmich in #1094, in the dark, on an IPC-HDW2549TM-S-IL-0280B
+(2.880) and a DH-IPC-HDW3549H-AS-PV (3.140), judged on the sensor's gain and
+the brightness of a snapshot rather than on anything the camera reported
+about its lights:
+
+    LightingScheme=InfraredMode
+        Lighting_V2[0][0][0] Off          gain 96   luma  41.86
+        Lighting_V2[0][0][0] Manual/100   gain 30   luma 106.36     <- driven
+
+    LightingScheme=AIMode
+        baseline (Auto/50)                gain 38   luma 102.26
+        Off, Manual/20, Manual/100        each 200 'OK'
+                                          each read back exactly as written
+                                          gain 38, luma 102.12 to 102.26
+
+So the write is accepted, stored and read back, and the emitter does not move.
+That defeats the check `async_write_infrared_mode` makes after a write, which
+compares the mode read back against the mode asked for and finds them equal.
+What a press did before this file existed, on that camera:
+
+    Lighting[0][0].Mode=Manual        OK, and Lighting_V2 does not follow
+        -> v1 remembered as "accepted and ignored"
+    Lighting_V2[0][0][0].Mode=Manual  OK, reads back Manual
+        -> reported as a success, entity on, nothing lit
+
+There is no reading to catch that afterwards, so it is asked about first, from
+the scenes the poll already holds.
+
+**What is not claimed.** Only `AIMode` was measured. `WhiteMode` very probably
+holds the infrared emitter off too, and it is deliberately not treated as
+holding until somebody measures it. And a channel whose scenes are not in the
+poll (the Illumination mode select is what reads them) behaves as it did.
+"""
+
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+
+from homeassistant.exceptions import HomeAssistantError
+
+from custom_components.dahua import refusals
+from custom_components.dahua.coordinator import DahuaDataUpdateCoordinator
+from custom_components.dahua.infrared import (
+    SCHEMES_HOLDING_INFRARED,
+    async_write_infrared_mode,
+    scheme_holding_infrared,
+)
+from custom_components.dahua.light import DahuaInfraredLight
+from custom_components.dahua.select import DahuaInfraredModeSelect
+
+from .test_light import _Coordinator, _light
+
+TRANSLATIONS = Path("custom_components/dahua/translations")
+KEY = "infrared_held_by_lighting_scheme"
+
+
+def _scheme(channel, profile, mode):
+    return {
+        "table.LightingScheme[{0}][{1}].LightingMode".format(channel, profile): mode
+    }
+
+
+# --- which modes hold the emitter ------------------------------------------------
+
+
+def test_smart_dual_light_holds_it():
+    assert scheme_holding_infrared(_scheme(0, 0, "AIMode"), 0, 0) == "AIMode"
+
+
+def test_infrared_mode_does_not():
+    """The mode in which the same write was measured to drive the emitter."""
+    assert scheme_holding_infrared(_scheme(0, 0, "InfraredMode"), 0, 0) is None
+
+
+@pytest.mark.parametrize("mode", ["WhiteMode", "SomeFutureMode", ""])
+def test_a_mode_nobody_measured_is_not_assumed_to(mode):
+    """The opposite default to the white light's, on purpose.
+
+    Withdrawing a control on a guess is how a camera that works today stops
+    working, and the only mode with a measurement behind it is `AIMode`.
+    """
+    assert scheme_holding_infrared(_scheme(0, 0, mode), 0, 0) is None
+    assert SCHEMES_HOLDING_INFRARED == ("AIMode",)
+
+
+@pytest.mark.parametrize("data", [{}, None])
+def test_a_camera_with_no_scheme_is_not_held(data):
+    """Every camera older than the table, and every channel not polled for it."""
+    assert scheme_holding_infrared(data, 0, 0) is None
+
+
+def test_another_channels_scheme_is_not_borrowed():
+    assert scheme_holding_infrared(_scheme(0, 0, "AIMode"), 4, 0) is None
+
+
+def test_another_profiles_scheme_is_not_borrowed():
+    """Each profile carries its own mode, and the write addresses one of them."""
+    assert scheme_holding_infrared(_scheme(0, 0, "AIMode"), 0, 1) is None
+
+
+# --- the press ------------------------------------------------------------------
+
+
+def _held(channel=0, profile="0", polled="AIMode", fresh="AIMode"):
+    """A dual-light channel: an infrared row in Lighting_V2, and its scenes polled.
+
+    `fresh` is what the camera answers when it is asked again. An exception
+    models a read that fails.
+    """
+    coordinator = _Coordinator(channel=channel, profile_mode=profile)
+    coordinator.infrared_v2_row = (profile, 0, "MiddleLight")
+    if polled is not None:
+        coordinator.data.update(_scheme(channel, profile, polled))
+    read = AsyncMock()
+    if isinstance(fresh, Exception):
+        read.side_effect = fresh
+    else:
+        read.return_value = _scheme(channel, profile, fresh)
+    coordinator.client.async_get_channel_lighting_scheme = read
+    return coordinator
+
+
+def _nothing_was_sent(coordinator):
+    return coordinator.client.v1 == [] and coordinator.client.v2_modes == []
+
+
+@pytest.mark.parametrize("enabled,wanted", [(True, "Manual"), (False, "Off")])
+async def test_a_press_under_smart_dual_light_sends_nothing_and_says_why(
+    enabled, wanted
+):
+    """Both directions were measured to do nothing, so both are refused."""
+    coordinator = _held()
+    light = _light(DahuaInfraredLight, coordinator)
+
+    with pytest.raises(HomeAssistantError) as caught:
+        if enabled:
+            await light.async_turn_on()
+        else:
+            await light.async_turn_off()
+
+    assert caught.value.translation_key == KEY
+    assert caught.value.translation_placeholders == {
+        "device": "Front Door",
+        "wanted": wanted,
+        "scheme": "AIMode",
+    }
+    assert _nothing_was_sent(coordinator)
+    assert coordinator.refreshed == 0
+
+
+async def test_neither_table_is_condemned_for_it():
+    """The tables work, under another mode. A refusal learnt here would outlive
+    its cause: it lasts until reload, and the mode can be changed in a click.
+
+    This is also the proof that the old sequence no longer runs. It condemned
+    v1 on every such press, because the v1 write really is ignored there.
+    """
+    coordinator = _held()
+
+    with pytest.raises(HomeAssistantError):
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert not refusals.is_refused(coordinator, refusals.INFRARED_V1)
+    assert not refusals.is_refused(coordinator, refusals.INFRARED_V2)
+
+
+async def test_the_mode_select_is_refused_the_same_way():
+    """One function writes for the light, the select and the service."""
+    coordinator = _held()
+    select = _light(DahuaInfraredModeSelect, coordinator)
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await select.async_select_option("off")
+
+    assert caught.value.translation_key == KEY
+    assert _nothing_was_sent(coordinator)
+
+
+async def test_handing_the_light_back_to_the_camera_is_still_sent():
+    """`Auto` asks for what the camera is already doing, so it claims nothing
+    false, and it is how a stored `Manual` is cleared without leaving the mode."""
+    coordinator = _held()
+
+    await async_write_infrared_mode(coordinator, "Auto", 50)
+
+    assert [sent[1] for sent in coordinator.client.v1] == ["Auto"]
+    coordinator.client.async_get_channel_lighting_scheme.assert_not_awaited()
+
+
+# --- a refusal is not given on the poll's word alone -------------------------------
+
+
+async def test_a_mode_changed_since_the_poll_lets_the_press_through():
+    """The poll is up to two minutes old and the mode can be changed in the
+    camera's own page. Somebody who has just switched to Infrared and pressed
+    again must not be told the camera is still where they left it."""
+    coordinator = _held(polled="AIMode", fresh="InfraredMode")
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    coordinator.client.async_get_channel_lighting_scheme.assert_awaited_once_with(0)
+    assert [sent[1] for sent in coordinator.client.v1] == ["Manual"]
+
+
+async def test_a_second_read_that_fails_leaves_the_polled_answer_standing():
+    """It is the only evidence there is, and it says the write would do nothing."""
+    coordinator = _held(fresh=TimeoutError())
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert caught.value.translation_key == KEY
+    assert _nothing_was_sent(coordinator)
+
+
+@pytest.mark.parametrize("polled", ["InfraredMode", "WhiteMode", None])
+async def test_a_press_that_is_not_held_costs_no_extra_request(polled):
+    """Every camera that works today sends exactly what it always did."""
+    coordinator = _held(polled=polled)
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    coordinator.client.async_get_channel_lighting_scheme.assert_not_awaited()
+    assert [sent[1] for sent in coordinator.client.v1] == ["Manual"]
+
+
+async def test_a_channel_with_no_lighting_v2_row_is_never_asked():
+    """The measurement is of the Lighting_V2 row. A channel that has only the
+    v1 table keeps its old path whatever a scheme table says beside it."""
+    coordinator = _held()
+    coordinator.infrared_v2_row = None
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    coordinator.client.async_get_channel_lighting_scheme.assert_not_awaited()
+    assert [sent[1] for sent in coordinator.client.v1] == ["Manual"]
+
+
+async def test_the_profile_asked_about_is_the_row_being_written():
+    """Smart Dual Light on the day profile says nothing about a night row."""
+    coordinator = _held(profile="1", polled=None)
+    coordinator.data.update(_scheme(0, 0, "AIMode"))
+    coordinator.data.update(_scheme(0, 1, "InfraredMode"))
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    coordinator.client.async_get_channel_lighting_scheme.assert_not_awaited()
+    assert [sent[1] for sent in coordinator.client.v1] == ["Manual"]
+
+
+async def test_a_row_on_a_later_profile_is_held_by_that_profiles_mode():
+    """The other direction, and the shape @kmich's DH-IPC-HDW3549H-AS-PV has:
+    profile 2 is the live one, and `LightingScheme[0][2]` is what was set."""
+    coordinator = _held(profile="2")
+    coordinator.data.update(_scheme(0, 0, "InfraredMode"))
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Off", 100)
+
+    assert caught.value.translation_key == KEY
+    assert _nothing_was_sent(coordinator)
+
+
+# --- what the entity reports ------------------------------------------------------
+
+
+def _real(channel, profile, mode, scheme, v2=True):
+    """The real coordinator over the keys a device serves."""
+    coordinator = object.__new__(DahuaDataUpdateCoordinator)
+    coordinator._channel = channel
+    coordinator._profile_mode = profile
+    data = {}
+    if v2:
+        base = "table.Lighting_V2[{0}][{1}][0].".format(channel, profile)
+        data[base + "LightType"] = "InfraredLight"
+        data[base + "Mode"] = mode
+        data[base + "MiddleLight[0].Light"] = "100"
+    else:
+        base = "table.Lighting[{0}][{1}].".format(channel, profile)
+        data[base + "Mode"] = mode
+        data[base + "MiddleLight[0].Light"] = "100"
+    if scheme is not None:
+        data.update(_scheme(channel, profile, scheme))
+    coordinator.data = data
+    return coordinator
+
+
+def test_a_stored_manual_is_not_reported_on_under_smart_dual_light():
+    """The state that read as a working light: `Manual` stored, read back, and
+    the camera deciding the emitter regardless."""
+    coordinator = _real(0, "0", "Manual", "AIMode")
+
+    assert coordinator.get_infrared_mode() == "Manual", "the row is still shown"
+    assert coordinator.is_infrared_light_on() is False
+
+
+@pytest.mark.parametrize("scheme", ["InfraredMode", "WhiteMode", None])
+def test_manual_is_on_wherever_the_emitter_is_not_held(scheme):
+    assert _real(0, "0", "Manual", scheme).is_infrared_light_on() is True
+
+
+@pytest.mark.parametrize("mode", ["Auto", "Off", "ZoomPrio", ""])
+def test_any_other_mode_is_off_as_before(mode):
+    assert _real(0, "0", mode, "InfraredMode").is_infrared_light_on() is False
+
+
+def test_a_v1_only_channel_is_judged_on_its_mode_alone():
+    coordinator = _real(3, "0", "Manual", "AIMode", v2=False)
+
+    assert coordinator.get_infrared_v2_row() is None
+    assert coordinator.is_infrared_light_on() is True
+
+
+# --- the message ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("language", ["en", "es"])
+def test_the_message_names_the_device_the_mode_and_what_was_asked(language):
+    strings = json.loads((TRANSLATIONS / (language + ".json")).read_text("utf-8"))
+    message = strings["exceptions"][KEY]["message"]
+
+    for placeholder in ("{device}", "{wanted}", "{scheme}"):
+        assert placeholder in message
+
+
+def test_the_english_message_names_the_control_by_its_own_label():
+    """It tells the user to use a control, so it has to call it what the
+    interface calls it, and name the option that works by its own label too."""
+    strings = json.loads((TRANSLATIONS / "en.json").read_text("utf-8"))
+    select = strings["entity"]["select"]["lighting_scheme"]
+    message = strings["exceptions"][KEY]["message"]
+
+    assert select["name"] in message
+    assert select["state"]["infrared"] in message
+    assert select["state"]["smart_dual"] in message

@@ -1158,7 +1158,7 @@ Custom Title Overlay | Shows or hides the custom text overlay (group 1, which `s
 ## Lights
 Light |  Description |
 :------------ | :------------ |
-Infrared | Turns on/off the infrared light. Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state.
+Infrared | Turns on/off the infrared light. Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state. On a dual-light camera set to Smart Dual Light the camera decides the infrared light itself and ignores this setting, so turning it on or off is refused with a message and nothing is sent: set **Illumination mode** to Infrared first.
 Illuminator | If the camera has one, turns on/off the illuminator light (white light). Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state.
 Security | If the camera has one, turns on/off the security light (red/blue flashing light). This light stays on for 10 to 15 seconds before the camera auto turns it off.
 
