@@ -50,10 +50,15 @@ from custom_components.dahua.rpc2 import Rpc2MethodRefused
 from custom_components.dahua.vto import CancelCallRefused
 
 from .const import (
+    BACKCHANNEL_STREAM_MAIN,
+    BACKCHANNEL_STREAM_SUB,
+    BACKCHANNEL_STREAM_SUB_2,
     BACKED_UP_TABLES,
-    REDACTED_BACKUP_FIELDS,
+    CONF_BACKCHANNEL_STREAM,
     CONF_DISABLE_BACKCHANNEL,
+    DEFAULT_BACKCHANNEL_STREAM,
     DOMAIN,
+    REDACTED_BACKUP_FIELDS,
 )
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
@@ -714,6 +719,50 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
     )
 
 
+BACKCHANNEL_STREAM_INDEX = {
+    BACKCHANNEL_STREAM_MAIN: 0,
+    BACKCHANNEL_STREAM_SUB: 1,
+    BACKCHANNEL_STREAM_SUB_2: 2,
+}
+
+
+def stream_disables_backchannel(
+    disable_backchannel: bool,
+    backchannel_stream: str = DEFAULT_BACKCHANNEL_STREAM,
+    stream_index: int = 0,
+    max_streams: int | None = None,
+) -> bool:
+    """Whether this stream's RTSP source should close the backchannel (#595, #1253).
+
+    `disable_backchannel` closes it on every stream. Otherwise, selecting a
+    specific stream closes the backchannel on all other streams so a dashboard
+    watching Main does not hold the camera's single backchannel away from Sub.
+
+    A chosen stream the channel does not have is treated as "All streams".
+    Closing the backchannel on every stream it does have would be
+    `disable_backchannel` by another name, with no explanation (#1272 review).
+    """
+    if disable_backchannel:
+        return True
+    wanted_index = BACKCHANNEL_STREAM_INDEX.get(backchannel_stream)
+    if wanted_index is None:
+        return False
+    if max_streams is not None and wanted_index >= max_streams:
+        return False
+    return stream_index != wanted_index
+
+
+def _coordinator_max_streams(coordinator) -> int | None:
+    """Return the channel's stream count, or None when an uninitialised double lacks it."""
+    getter = getattr(coordinator, "get_max_streams", None)
+    if getter is None:
+        return None
+    try:
+        return getter()
+    except AttributeError:
+        return None
+
+
 def rtsp_stream_source(url: str, disable_backchannel: bool) -> str:
     """The RTSP URL handed to Home Assistant's stream consumers.
 
@@ -856,14 +905,19 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         self._unique_id = coordinator.get_serial_number() + "_" + suffix
         self._stream_index = stream_index
         self._motion_status = False
-        disable_backchannel = coordinator.channel_option(
-            CONF_DISABLE_BACKCHANNEL, False
+        disable_backchannel = stream_disables_backchannel(
+            bool(coordinator.channel_option(CONF_DISABLE_BACKCHANNEL, False)),
+            coordinator.channel_option(
+                CONF_BACKCHANNEL_STREAM, DEFAULT_BACKCHANNEL_STREAM
+            ),
+            stream_index,
+            _coordinator_max_streams(coordinator),
         )
         self._stream_source = rtsp_stream_source(
             coordinator.client.get_rtsp_stream_url(self._channel_number, stream_index),
             disable_backchannel,
         )
-        self._disable_backchannel = bool(disable_backchannel)
+        self._disable_backchannel = disable_backchannel
         self._refresh_talking()
 
     def _refresh_talking(self) -> None:

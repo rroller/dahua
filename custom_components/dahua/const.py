@@ -183,6 +183,21 @@ CONF_MANUAL_SECURITY_LIGHT = "manual_security_light"
 # Ask go2rtc not to open the RTSP talk channel. It otherwise holds it for as
 # long as HA streams, which puts doorbells in a call state -- see #595.
 CONF_DISABLE_BACKCHANNEL = "disable_backchannel"
+# Or keep the backchannel open on only one stream (Main, Sub, or Sub 2) so
+# watching another stream live does not steal the camera's single backchannel
+# (#1253).
+CONF_BACKCHANNEL_STREAM = "backchannel_stream"
+BACKCHANNEL_STREAM_ALL = "all"
+BACKCHANNEL_STREAM_MAIN = "main"
+BACKCHANNEL_STREAM_SUB = "sub"
+BACKCHANNEL_STREAM_SUB_2 = "sub_2"
+BACKCHANNEL_STREAMS = (
+    BACKCHANNEL_STREAM_ALL,
+    BACKCHANNEL_STREAM_MAIN,
+    BACKCHANNEL_STREAM_SUB,
+    BACKCHANNEL_STREAM_SUB_2,
+)
+DEFAULT_BACKCHANNEL_STREAM = BACKCHANNEL_STREAM_ALL
 
 # The user has looked at live view, found H.265 plays fine in the browsers they
 # use, and asked to stop being warned about it (#1138). Per entry, so one
@@ -216,6 +231,7 @@ CHANNEL_OPTION_KEYS = frozenset(
         CONF_AUTHORIZED_HOLD_TIME,
         CONF_AUTHORIZED_PLATES,
         CONF_AUTO_DETECT_CHANNEL,
+        CONF_BACKCHANNEL_STREAM,
         CONF_DISABLE_BACKCHANNEL,
         CONF_EVENTS,
         CONF_MANUAL_SECURITY_LIGHT,

@@ -520,6 +520,13 @@ Measured on a DHI-VTO2311R-WP with Home Assistant 2026.11.0 (#1162).
   A headset, or muting the incoming audio while talking, avoids it.
 - **The option *Don't open the two-way audio channel when streaming*** removes the
   talk button, because go2rtc is then told not to open the backchannel.
+- **The option *Stream for two-way audio (talking from Home Assistant)*** restricts
+  the RTSP backchannel to one stream (`Main stream only`, `Sub stream only`, or
+  `Sub stream 2 only`) by adding `#backchannel=0` to the other streams (#1253).
+  Some Dahua cameras accept only one backchannel at a time (reported on
+  DH-IPC-HDW2549T-S-PV, #1253), so if a dashboard keeps the main stream open in
+  H.265 while you talk on the sub stream, picking `Sub stream only` prevents the
+  main stream from holding the backchannel.
 - **A camera entity whose *Orientation* is set has no talk button.** With anything
   but "No transform" in the entity's settings, Home Assistant plays the stream
   through ffmpeg to turn the picture, and the talk-back track does not survive

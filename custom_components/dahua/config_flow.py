@@ -40,14 +40,16 @@ from .dhip import DhipLoginRefused, async_dhip_session
 from .migrate import CHANNEL_SUBENTRY, channel_int, primary_channel_subentry
 from .flow_preview import async_drop_preview, async_store_preview, preview_url
 from .const import (
-    CONF_ACCEPT_H265,
     ALL_EVENTS,
+    BACKCHANNEL_STREAMS,
+    CONF_ACCEPT_H265,
     CONF_ADDRESS,
     CONF_ALL_CHANNELS,
     CONF_AREA,
     CONF_AUTHORIZED_HOLD_TIME,
     CONF_AUTHORIZED_PLATES,
     CONF_AUTO_DETECT_CHANNEL,
+    CONF_BACKCHANNEL_STREAM,
     CONF_SNAPSHOT_CHANNEL_FROM_ZERO,
     CONF_CHANNEL,
     CONF_DISABLE_BACKCHANNEL,
@@ -68,6 +70,7 @@ from .const import (
     CONF_USE_RPC2,
     CONF_USERNAME,
     DEFAULT_AUTHORIZED_HOLD_TIME,
+    DEFAULT_BACKCHANNEL_STREAM,
     DEFAULT_EVENTS,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
@@ -128,6 +131,18 @@ DAHUA_PRIVATE_PORTS = (37777, 5000)
 
 # Only spent on a path that has already failed, so no successful setup waits on it.
 FAILURE_PROBE_TIMEOUT_SECONDS = 3.0
+
+
+def _backchannel_stream_selector() -> selector.SelectSelector:
+    """Dropdown selector for which stream carries the RTSP backchannel."""
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=list(BACKCHANNEL_STREAMS),
+            translation_key=CONF_BACKCHANNEL_STREAM,
+            mode=selector.SelectSelectorMode.DROPDOWN,
+        )
+    )
+
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -1987,6 +2002,14 @@ class DahuaOptionsFlowHandler(config_entries.OptionsFlow):
                 default=self.options.get(CONF_DISABLE_BACKCHANNEL, False),
             )
         ] = bool
+        schema[
+            vol.Required(
+                CONF_BACKCHANNEL_STREAM,
+                default=self.options.get(
+                    CONF_BACKCHANNEL_STREAM, DEFAULT_BACKCHANNEL_STREAM
+                ),
+            )
+        ] = _backchannel_stream_selector()
         # Set by the unplayable-stream repair when somebody chooses to keep
         # H.265 (#1138). Here as well so the decision can be undone in the
         # place it would be looked for, rather than only by editing storage.
@@ -2210,11 +2233,30 @@ class DahuaChannelSubentryFlow(config_entries.ConfigSubentryFlow):
         """Show and save one channel's settings."""
         subentry = self._get_reconfigure_subentry()
         data = dict(subentry.data)
+        parent_entry = None
+        get_entry = getattr(self, "_get_entry", None)
+        if callable(get_entry):
+            try:
+                parent_entry = get_entry()
+            except Exception:
+                parent_entry = None
+        parent_options = getattr(parent_entry, "options", None) or {}
+        inherited_backchannel = parent_options.get(
+            CONF_BACKCHANNEL_STREAM, DEFAULT_BACKCHANNEL_STREAM
+        )
 
         if user_input is not None:
+            submitted = dict(user_input)
+            # Keep parent inheritance intact when an un-overridden channel
+            # saves an unrelated edit without changing the inherited choice.
+            if (
+                CONF_BACKCHANNEL_STREAM not in data
+                and submitted.get(CONF_BACKCHANNEL_STREAM) == inherited_backchannel
+            ):
+                submitted.pop(CONF_BACKCHANNEL_STREAM, None)
             # An area of "" means "no area", which is a real answer and different
             # from not having been asked, so it is stored rather than dropped.
-            merged = {**data, **user_input}
+            merged = {**data, **submitted}
             return self.async_update_and_abort(
                 self._get_entry(),
                 subentry,
@@ -2258,6 +2300,12 @@ class DahuaChannelSubentryFlow(config_entries.ConfigSubentryFlow):
                         CONF_DISABLE_BACKCHANNEL,
                         default=data.get(CONF_DISABLE_BACKCHANNEL, False),
                     ): bool,
+                    vol.Required(
+                        CONF_BACKCHANNEL_STREAM,
+                        default=data.get(
+                            CONF_BACKCHANNEL_STREAM, inherited_backchannel
+                        ),
+                    ): _backchannel_stream_selector(),
                 }
             ),
             description_placeholders={
