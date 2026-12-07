@@ -2249,9 +2249,14 @@ class DahuaChannelSubentryFlow(config_entries.ConfigSubentryFlow):
             submitted = dict(user_input)
             # Keep parent inheritance intact when an un-overridden channel
             # saves an unrelated edit without changing the inherited choice.
+            # Compare against the inherited value shown when this form
+            # rendered, because the parent option may change while it is open.
+            shown_inherited = getattr(
+                self, "_shown_inherited_backchannel", inherited_backchannel
+            )
             if (
                 CONF_BACKCHANNEL_STREAM not in data
-                and submitted.get(CONF_BACKCHANNEL_STREAM) == inherited_backchannel
+                and submitted.get(CONF_BACKCHANNEL_STREAM) == shown_inherited
             ):
                 submitted.pop(CONF_BACKCHANNEL_STREAM, None)
             # An area of "" means "no area", which is a real answer and different
@@ -2264,6 +2269,9 @@ class DahuaChannelSubentryFlow(config_entries.ConfigSubentryFlow):
                 title=merged.get(CONF_NAME) or subentry.title,
             )
 
+        self._shown_inherited_backchannel = (
+            inherited_backchannel if CONF_BACKCHANNEL_STREAM not in data else None
+        )
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=vol.Schema(

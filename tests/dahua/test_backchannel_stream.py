@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 import voluptuous as vol
+from homeassistant.config_entries import ConfigSubentry, SOURCE_RECONFIGURE
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dahua import DahuaDataUpdateCoordinator
@@ -31,8 +32,10 @@ from custom_components.dahua.const import (
     CONF_BACKCHANNEL_STREAM,
     CONF_CHANNEL,
     CONF_DISABLE_BACKCHANNEL,
+    CONF_NAME,
     DOMAIN,
 )
+from custom_components.dahua.migrate import CHANNEL_SUBENTRY
 
 TRANSLATIONS_EN = (
     Path(__file__).resolve().parents[2]
@@ -505,3 +508,99 @@ async def test_reconfigure_existing_explicit_override_wins_and_is_preserved():
         }
     )
     assert saved["data"][CONF_BACKCHANNEL_STREAM] == BACKCHANNEL_STREAM_MAIN
+
+
+async def test_reconfigure_through_flow_manager_keeps_inheritance_when_parent_changes_while_form_is_open(
+    hass, enable_custom_integrations
+):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"address": "10.0.0.1"},
+        options={CONF_BACKCHANNEL_STREAM: BACKCHANNEL_STREAM_SUB},
+        title="Recorder",
+    )
+    entry.add_to_hass(hass)
+    subentry = ConfigSubentry(
+        data={CONF_CHANNEL: 2, CONF_NAME: "Old Name"},
+        subentry_type=CHANNEL_SUBENTRY,
+        title="Old Name",
+        unique_id="10.0.0.1_2",
+    )
+    hass.config_entries.async_add_subentry(entry, subentry)
+
+    init_result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, CHANNEL_SUBENTRY),
+        context={"source": SOURCE_RECONFIGURE, "subentry_id": subentry.subentry_id},
+    )
+    assert init_result["type"] == "form"
+    defaults, _ = _schema_defaults_and_validators(init_result)
+    assert defaults[CONF_BACKCHANNEL_STREAM] == BACKCHANNEL_STREAM_SUB
+
+    # Parent setting changes while the channel form is open in the UI.
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_BACKCHANNEL_STREAM: BACKCHANNEL_STREAM_MAIN}
+    )
+
+    configure_result = await hass.config_entries.subentries.async_configure(
+        init_result["flow_id"],
+        user_input={
+            CONF_NAME: "Renamed Channel",
+            CONF_BACKCHANNEL_STREAM: BACKCHANNEL_STREAM_SUB,
+        },
+    )
+    assert configure_result["type"] == "abort"
+    assert configure_result["reason"] == "reconfigure_successful"
+
+    updated_subentry = entry.subentries[subentry.subentry_id]
+    assert updated_subentry.title == "Renamed Channel"
+    assert CONF_BACKCHANNEL_STREAM not in updated_subentry.data
+    coord = _Coordinator(channel_config=dict(updated_subentry.data), **entry.options)
+    assert (
+        coord.channel_option(CONF_BACKCHANNEL_STREAM, BACKCHANNEL_STREAM_ALL)
+        == BACKCHANNEL_STREAM_MAIN
+    )
+
+
+async def test_reconfigure_through_flow_manager_stores_explicit_override_when_user_changes_selection(
+    hass, enable_custom_integrations
+):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"address": "10.0.0.1"},
+        options={CONF_BACKCHANNEL_STREAM: BACKCHANNEL_STREAM_SUB},
+        title="Recorder",
+    )
+    entry.add_to_hass(hass)
+    subentry = ConfigSubentry(
+        data={CONF_CHANNEL: 2, CONF_NAME: "Old Name"},
+        subentry_type=CHANNEL_SUBENTRY,
+        title="Old Name",
+        unique_id="10.0.0.1_2",
+    )
+    hass.config_entries.async_add_subentry(entry, subentry)
+
+    init_result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, CHANNEL_SUBENTRY),
+        context={"source": SOURCE_RECONFIGURE, "subentry_id": subentry.subentry_id},
+    )
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_BACKCHANNEL_STREAM: BACKCHANNEL_STREAM_MAIN}
+    )
+
+    configure_result = await hass.config_entries.subentries.async_configure(
+        init_result["flow_id"],
+        user_input={
+            CONF_NAME: "Old Name",
+            CONF_BACKCHANNEL_STREAM: BACKCHANNEL_STREAM_ALL,
+        },
+    )
+    assert configure_result["type"] == "abort"
+    assert configure_result["reason"] == "reconfigure_successful"
+
+    updated_subentry = entry.subentries[subentry.subentry_id]
+    assert updated_subentry.data[CONF_BACKCHANNEL_STREAM] == BACKCHANNEL_STREAM_ALL
+    coord = _Coordinator(channel_config=dict(updated_subentry.data), **entry.options)
+    assert (
+        coord.channel_option(CONF_BACKCHANNEL_STREAM, BACKCHANNEL_STREAM_ALL)
+        == BACKCHANNEL_STREAM_ALL
+    )
