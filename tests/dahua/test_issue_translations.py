@@ -213,9 +213,40 @@ def test_a_fixable_issue_has_a_fix_flow_and_no_description():
 
 
 def test_an_unfixable_issue_has_a_description_and_no_fix_flow():
-    issue = EN["issues"]["device_unreachable"]
+    # This was device_unreachable until that card gained its "check now"
+    # button. motion_not_pushed is raised is_fixable=False.
+    issue = EN["issues"]["motion_not_pushed"]
     assert issue["description"].strip()
     assert "fix_flow" not in issue
+
+
+CHECK_AGAIN_FLOW_PLACEHOLDERS = _form_placeholders("CheckAgainRepairFlow")
+
+
+def test_the_unreachable_card_moved_its_text_into_its_flow():
+    """The card's explanation has to be somewhere once it has a button, and
+    hassfest refuses it on the card itself next to a fix_flow."""
+    issue = EN["issues"]["device_unreachable"]
+    assert "fix_flow" in issue and "description" not in issue
+
+    flow = issue["fix_flow"]
+    assert flow["step"]["confirm"]["description"].strip()
+    assert flow["error"]["still_unreachable"].strip()
+    assert "not_configured" in flow["abort"]
+
+
+def test_the_check_again_placeholders_were_really_read_from_the_code():
+    # minutes is the one this form supplies that the HTTPS form does not, so
+    # it is what shows the right form was found rather than its abort.
+    assert {"address", "entries", "minutes"} <= CHECK_AGAIN_FLOW_PLACEHOLDERS
+
+
+def test_the_check_again_flow_only_uses_its_own_placeholders():
+    step = EN["issues"]["device_unreachable"]["fix_flow"]["step"]["confirm"]
+    used = _placeholders(step["title"]) | _placeholders(step["description"])
+    assert (
+        used <= CHECK_AGAIN_FLOW_PLACEHOLDERS
+    ), f"unsupplied: {used - CHECK_AGAIN_FLOW_PLACEHOLDERS}"
 
 
 def test_the_fix_flow_can_abort():

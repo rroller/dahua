@@ -548,11 +548,16 @@ async def _async_evaluate_host(hass: HomeAssistant, address: str) -> None:
             hass,
             DOMAIN,
             unreachable_id,
-            is_fixable=False,
+            # Fixable for its "check now" button, not because anything here can
+            # repair a device: the card clears itself on the first poll the
+            # device answers, and the backoff can put that poll a quarter of an
+            # hour after the device came back. See CheckAgainRepairFlow.
+            is_fixable=True,
             severity=ir.IssueSeverity.WARNING,
             translation_key="device_unreachable",
             translation_placeholders=placeholders,
             learn_more_url="https://github.com/rroller/dahua#debugging",
+            data={"address": address},
         )
 
 

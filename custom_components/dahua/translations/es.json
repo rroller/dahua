@@ -721,7 +721,20 @@
         },
         "device_unreachable": {
             "title": "El dispositivo Dahua en {address} no responde",
-            "description": "Home Assistant no ha podido acceder al dispositivo Dahua en {address} durante aproximadamente {minutes} minutos. {entries} entradas de configuración usan este dispositivo.\n\nComprueba que esté encendido y accesible en la red. En la sección de depuración de la documentación se explica cómo recopilar registros.\n\nEste aviso desaparecerá en cuanto el dispositivo vuelva a responder."
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Volver a comprobar {address}",
+                        "description": "Home Assistant no ha podido acceder al dispositivo Dahua en {address} durante aproximadamente {minutes} minutos. {entries} entradas de configuración usan este dispositivo.\n\nComprueba que esté encendido y accesible en la red. En la sección de depuración de la documentación se explica cómo recopilar registros.\n\nEste aviso desaparecerá en cuanto el dispositivo vuelva a responder. Mientras no responda, se le consulta cada vez con menos frecuencia, hasta cada 15 minutos. Selecciona Enviar para consultarlo ahora."
+                    }
+                },
+                "error": {
+                    "still_unreachable": "El dispositivo sigue sin responder. No se ha cambiado nada."
+                },
+                "abort": {
+                    "not_configured": "Ya no hay entradas de configuración de Dahua que usen {address}."
+                }
+            }
         },
         "http_dead_https_available": {
             "title": "El dispositivo Dahua en {address} responde por HTTPS, pero no en el puerto {port}",
