@@ -120,6 +120,7 @@
                     "manual_siren": "Manually enable Siren entity",
                     "manual_security_light": "Manually enable Security Light entity",
                     "disable_backchannel": "Don't open the two-way audio channel when streaming (fixes a doorbell stuck in a call, or talkback in the Dahua/Amcrest app; disables talking from Home Assistant)",
+                    "backchannel_stream": "Stream for two-way audio (talking from Home Assistant)",
                     "accept_h265": "Keep H.265 and stop warning that live view may not play (turn off to have the check come back)",
                     "authorized_plates": "Authorized license plates (comma-separated, e.g. ABC1234, XYZ5678)",
                     "authorized_hold_time": "Authorized vehicle hold time (seconds to remain ON)",
@@ -128,6 +129,7 @@
                 },
                 "data_description": {
                     "accept_h265": "The check reports that a channel sends H.265 with no audio track, which many browsers will not play. It cannot see your browser. Enable this if live view works for you, and the warning is dismissed for this device.",
+                    "backchannel_stream": "Some Dahua cameras accept only one RTSP backchannel at a time. Choose a single stream (such as Sub stream only) so watching another stream live on a dashboard does not block talking.",
                     "manual_siren": "Enable this if your camera has a working siren, but the integration did not create the Siren entity.",
                     "manual_security_light": "Enable this if your camera has a working security light, but the integration did not create the Security Light entity."
                 },
@@ -866,9 +868,11 @@
                         "nvr_active_deterrence": "Enable NVR active deterrence controls",
                         "manual_siren": "Manually enable Siren entity",
                         "manual_security_light": "Manually enable Security Light entity",
-                        "disable_backchannel": "Don't open the two-way audio channel when streaming (fixes a doorbell stuck in a call, or talkback in the Dahua/Amcrest app; disables talking from Home Assistant)"
+                        "disable_backchannel": "Don't open the two-way audio channel when streaming (fixes a doorbell stuck in a call, or talkback in the Dahua/Amcrest app; disables talking from Home Assistant)",
+                        "backchannel_stream": "Stream for two-way audio (talking from Home Assistant)"
                     },
                     "data_description": {
+                        "backchannel_stream": "Some Dahua cameras accept only one RTSP backchannel at a time. Choose a single stream (such as Sub stream only) so watching another stream live on a dashboard does not block talking.",
                         "manual_security_light": "Enable this if your camera has a working security light, but the integration did not create the Security Light entity.",
                         "manual_siren": "Enable this if your camera has a working siren, but the integration did not create the Siren entity."
                     }
@@ -879,6 +883,16 @@
             },
             "error": {
                 "channel_already_added": "That channel is already added to this recorder. Pick a channel index that is not in use."
+            }
+        }
+    },
+    "selector": {
+        "backchannel_stream": {
+            "options": {
+                "all": "All streams",
+                "main": "Main stream only",
+                "sub": "Sub stream only",
+                "sub_2": "Sub stream 2 only"
             }
         }
     }
