@@ -5805,7 +5805,10 @@ class DahuaClient:
                 wanted = profile_schedule_table_with_times(
                     table, channel, requested_day, requested_night
                 )
-                await client.set_config("VideoInMode", wanted, channel=channel)
+                # No `channel`: this is the host-wide table that was just read.
+                # Naming a channel makes the whole list that channel's value,
+                # nesting it one level deeper on every write (#1275).
+                await client.set_config("VideoInMode", wanted)
                 readback = await client.get_config({"name": "VideoInMode"})
                 back = readback.get("table")
                 if back is None:
@@ -5822,6 +5825,12 @@ class DahuaClient:
                 ):
                     raise RuntimeError(
                         "The camera did not apply the requested Profile Schedule"
+                    )
+                # The resolver looks through wrappers, so the values alone
+                # cannot tell a write that nested the row from a good one.
+                if not isinstance(back[channel], dict):
+                    raise RuntimeError(
+                        "The camera returned VideoInMode nested after the write"
                     )
                 return actual
 
@@ -5847,7 +5856,8 @@ class DahuaClient:
                     raise ConnectionError("VideoInMode did not return a table")
 
                 wanted = profile_management_table_with_option(table, channel, option)
-                await client.set_config("VideoInMode", wanted, channel=channel)
+                # Host-wide table, so no `channel` (#1275).
+                await client.set_config("VideoInMode", wanted)
 
                 readback = await client.get_config({"name": "VideoInMode"})
                 back = readback.get("table")
@@ -5861,6 +5871,11 @@ class DahuaClient:
                 if got != option:
                     raise ConnectionError(
                         f"VideoInMode accepted {option!r} but read back {got!r}"
+                    )
+                # As for the Schedule write: right values, wrong shape (#1275).
+                if not isinstance(back[channel], dict):
+                    raise ConnectionError(
+                        "The camera returned VideoInMode nested after the write"
                     )
                 return got
 

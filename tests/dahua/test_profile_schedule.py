@@ -88,7 +88,7 @@ def test_subminute_write_is_rejected_instead_of_rounded():
 
 
 @pytest.mark.parametrize("wrap_depth", [0, 1, 2])
-def test_schedule_preserves_the_reported_videoinmode_layout(wrap_depth):
+def test_schedule_unwraps_a_nested_videoinmode_row(wrap_depth):
     row = {
         "Mode": 1,
         "Config": [0, 1],
@@ -117,11 +117,4 @@ def test_schedule_preserves_the_reported_videoinmode_layout(wrap_depth):
 
     assert original == before
 
-    target = updated[0]
-    for _ in range(wrap_depth):
-        assert isinstance(target, list)
-        assert len(target) == 1
-        target = target[0]
-
-    assert target["TimeSection"][0][0] == "1 08:23:00-17:47:00"
-    assert target["Future"] == {"keep": True}
+    assert updated == [{**row, "TimeSection": [["1 08:23:00-17:47:00"]]}]

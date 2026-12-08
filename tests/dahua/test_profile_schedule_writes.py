@@ -44,7 +44,7 @@ async def test_schedule_write_is_whole_table_channel_owned_and_read_back():
     assert written[0]["Config"] == [0, 1]
     assert written[0]["Future"] == {"keep": True}
     assert written[1] == {"OtherChannel": True}
-    assert rpc.set_config.await_args.kwargs == {"channel": 0}
+    assert rpc.set_config.await_args.kwargs == {}
     assert result.day_start == time(8, 23)
     assert result.night_start == time(17, 47)
 
@@ -99,16 +99,12 @@ async def test_schedule_readback_can_change_physical_nesting():
         ]
     ]
     written = [
-        [
-            [
-                {
-                    "Config": [0, 1],
-                    "Mode": 1,
-                    "TimeSection": [["1 08:23:00-17:47:00"]],
-                    "Future": {"keep": True},
-                }
-            ]
-        ]
+        {
+            "Config": [0, 1],
+            "Mode": 1,
+            "TimeSection": [["1 08:23:00-17:47:00"]],
+            "Future": {"keep": True},
+        }
     ]
     readback = [
         {
@@ -127,10 +123,6 @@ async def test_schedule_readback_can_change_physical_nesting():
         time(17, 47),
     )
 
-    rpc.set_config.assert_awaited_once_with(
-        "VideoInMode",
-        written,
-        channel=0,
-    )
+    rpc.set_config.assert_awaited_once_with("VideoInMode", written)
     assert result.day_start == time(8, 23)
     assert result.night_start == time(17, 47)
