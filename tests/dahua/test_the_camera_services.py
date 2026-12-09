@@ -164,6 +164,12 @@ class _Coordinator:
         test_the_v1_lighting_table_can_be_a_decoy.py."""
         return self.refreshed
 
+    def lighting_scheme_is_current(self):
+        """Whether the modes held came from the last refresh. Always, here: the
+        read that fails is covered against the real coordinator in
+        test_smart_dual_light_holds_the_infrared.py."""
+        return True
+
     async def async_refresh(self):
         self.refreshed += 1
 

@@ -116,6 +116,18 @@ async def _async_scheme_holding_infrared(coordinator) -> str | None:
     return scheme_holding_infrared(fresh, channel, profile)
 
 
+def _refreshed_scheme_holding_infrared(coordinator) -> str | None:
+    """The same question, asked of the poll that followed a write.
+
+    Costs no request: the refresh the check already makes reads the scenes.
+    Judged whether or not that reading is current; the caller asks that.
+    """
+    row = coordinator.get_infrared_v2_row()
+    if row is None:
+        return None
+    return scheme_holding_infrared(coordinator.data, coordinator.get_channel(), row[0])
+
+
 def infrared_transports(coordinator) -> list:
     """The write paths available for this channel, in the order to try them.
 
@@ -209,6 +221,12 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
     about first: under Smart Dual Light the write is stored, reads back as
     written, and the camera goes on deciding the emitter itself (#1094). See
     `SCHEMES_HOLDING_INFRARED`.
+
+    It is asked again after each write, of the refresh that checks it. The
+    first answer comes from the last poll, and a camera put into Smart Dual
+    Light since then passes it. Where the refresh could not read the mode,
+    the write is judged on its readback alone, as on a camera that reports no
+    mode at all, but nothing is learnt against a path.
     """
     device = coordinator.get_device_name()
     channel = coordinator.get_channel()
@@ -299,6 +317,25 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
         samples_before = coordinator.lighting_v2_samples() if reads_v2 else 0
         await coordinator.async_refresh()
         reported = coordinator.get_infrared_mode()
+
+        # Before the readback is believed in either direction. Under Smart Dual
+        # Light a match does not mean the light moved, and a mismatch does not
+        # mean this path is broken. Only a current reading may refuse: an old
+        # `AIMode` would otherwise be held against somebody who has just left it.
+        scheme_is_current = coordinator.lighting_scheme_is_current()
+        holding = _refreshed_scheme_holding_infrared(coordinator)
+        if mode != "Auto" and scheme_is_current and holding is not None:
+            # Its own message, because the one above says nothing was sent.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="infrared_taken_by_lighting_scheme",
+                translation_placeholders={
+                    "device": device,
+                    "wanted": mode,
+                    "scheme": holding,
+                },
+            )
+
         if not reported or reported == mode:
             # Empty means no Lighting row for this channel at all, so there is
             # nothing to compare against, and raising would put an error on
@@ -353,7 +390,11 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
             reported,
             instead,
         )
-        refusals.remember(coordinator, path, ACCEPTED_AND_IGNORED, instead=instead)
+        if scheme_is_current and holding is None:
+            # Not while the camera has the emitter, which `Auto` can reach, nor
+            # when the mode could not be read: the path may work under another
+            # mode, and this would outlast the one it was tried under.
+            refusals.remember(coordinator, path, ACCEPTED_AND_IGNORED, instead=instead)
     else:
         raise HomeAssistantError(
             translation_domain=DOMAIN,

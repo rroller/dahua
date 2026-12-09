@@ -58,9 +58,17 @@ from custom_components.dahua.light import DahuaInfraredLight
 from custom_components.dahua.select import DahuaInfraredModeSelect
 
 from .test_light import _Coordinator, _light
+from .test_the_v1_lighting_table_can_be_a_decoy import (
+    _Device,
+    _coordinator,
+    _rows,
+    _v1_refused,
+    _v2_refused,
+)
 
 TRANSLATIONS = Path("custom_components/dahua/translations")
 KEY = "infrared_held_by_lighting_scheme"
+TAKEN = "infrared_taken_by_lighting_scheme"
 
 
 def _scheme(channel, profile, mode):
@@ -126,6 +134,14 @@ def _held(channel=0, profile="0", polled="AIMode", fresh="AIMode"):
     else:
         read.return_value = _scheme(channel, profile, fresh)
     coordinator.client.async_get_channel_lighting_scheme = read
+
+    async def refresh():
+        """The poll after a write publishes what the camera says now."""
+        coordinator.refreshed += 1
+        if polled is not None and not isinstance(fresh, Exception):
+            coordinator.data.update(_scheme(channel, profile, fresh))
+
+    coordinator.async_refresh = refresh
     return coordinator
 
 
@@ -225,7 +241,7 @@ async def test_a_second_read_that_fails_leaves_the_polled_answer_standing():
 @pytest.mark.parametrize("polled", ["InfraredMode", "WhiteMode", None])
 async def test_a_press_that_is_not_held_costs_no_extra_request(polled):
     """Every camera that works today sends exactly what it always did."""
-    coordinator = _held(polled=polled)
+    coordinator = _held(polled=polled, fresh=polled)
 
     await async_write_infrared_mode(coordinator, "Manual", 100)
 
@@ -268,6 +284,159 @@ async def test_a_row_on_a_later_profile_is_held_by_that_profiles_mode():
 
     assert caught.value.translation_key == KEY
     assert _nothing_was_sent(coordinator)
+
+
+# --- the mode changed after the poll ------------------------------------------------
+#
+# Found by @rroller in review: the gate above is answered from the last poll, so
+# a camera put into Smart Dual Light since then passes it. These run the real
+# coordinator's reads against a device that stores writes and drives nothing.
+
+
+class _DualLight(_Device):
+    """`_Device` with a `LightingScheme`, whose read may fail."""
+
+    def __init__(self, scheme, **kwargs):
+        super().__init__(_rows(v1_modes=("Off",), v2_modes=("Off",)), **kwargs)
+        self.data.update(_scheme(0, 0, scheme))
+        self.scheme_reads = 0
+        self.scheme_raises = None
+
+    def switch_to(self, scheme):
+        """Somebody changes it in the camera's own web page."""
+        self.data.update(_scheme(0, 0, scheme))
+
+    async def async_get_channel_lighting_scheme(self, channel):
+        self.scheme_reads += 1
+        if self.scheme_raises is not None:
+            raise self.scheme_raises
+        return {
+            key: value
+            for key, value in self.data.items()
+            if key.startswith("table.LightingScheme[%d][" % channel)
+        }
+
+
+def _polled(device, **kwargs):
+    """The real coordinator, holding what `device` says now, whose refresh also
+    runs the real read of the illumination modes, as the poll does."""
+    coordinator = _coordinator(device, **kwargs)
+    lighting = coordinator.async_refresh
+
+    async def refresh():
+        await lighting()
+        if coordinator.last_update_success:
+            coordinator.data.update(
+                await coordinator._async_fetch_channel_lighting_scheme()
+            )
+
+    coordinator.async_refresh = refresh
+    return coordinator
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_smart_dual_light_set_since_the_poll_is_not_a_success(linked):
+    """Both shapes: a v1 write the v2 row does not follow, and one it does, where
+    the first readback already agrees."""
+    device = _DualLight("InfraredMode", linked=linked)
+    coordinator = _polled(device)
+    device.switch_to("AIMode")
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert caught.value.translation_key == TAKEN
+    assert caught.value.translation_placeholders == {
+        "device": "Driveway",
+        "wanted": "Manual",
+        "scheme": "AIMode",
+    }
+    assert len(device.v1_writes) == 1
+    assert device.v2_writes == [], "the second table would be ignored as well"
+    assert not _v1_refused(coordinator)
+    assert not _v2_refused(coordinator)
+    assert device.scheme_reads == 1, "the poll's own read, and no other"
+
+
+async def test_it_is_caught_on_the_last_path_too():
+    """With v1 already known to be ignored, v2 stores the write and agrees."""
+    device = _DualLight("InfraredMode")
+    coordinator = _polled(device)
+    refusals.remember(coordinator, refusals.INFRARED_V1, "ignored")
+    device.switch_to("AIMode")
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert caught.value.translation_key == TAKEN
+    assert len(device.v2_writes) == 1
+    assert not _v2_refused(coordinator)
+
+
+async def test_a_camera_still_in_infrared_mode_learns_and_falls_back():
+    """The control for the two above: the same press, with nothing switched."""
+    device = _DualLight("InfraredMode")
+    coordinator = _polled(device)
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert len(device.v2_writes) == 1
+    assert _v1_refused(coordinator)
+
+
+async def test_handing_it_back_after_the_switch_is_sent_and_teaches_nothing():
+    """`Auto` is still sent, and v1 ignoring it there is not held against v1."""
+    device = _DualLight("InfraredMode")
+    coordinator = _polled(device)
+    device.switch_to("AIMode")
+
+    await async_write_infrared_mode(coordinator, "Auto", 50)
+
+    assert device.data["table.Lighting_V2[0][0][0].Mode"] == "Auto"
+    assert not _v1_refused(coordinator)
+
+
+async def test_a_refresh_that_could_not_read_the_mode_teaches_nothing():
+    """The poll carries the previous modes when that read fails, so they say
+    Infrared whatever the camera is in now. The write goes on to the next table,
+    and v1 is not condemned until reload on a mode nobody read."""
+    device = _DualLight("InfraredMode")
+    coordinator = _polled(device)
+    device.switch_to("AIMode")
+    device.scheme_raises = TimeoutError()
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert len(device.v2_writes) == 1
+    assert not _v1_refused(coordinator)
+
+    device.scheme_raises = None
+    await coordinator.async_refresh()
+    assert coordinator.lighting_scheme_is_current(), "one bad read does not stick"
+
+
+@pytest.mark.parametrize("refresh_fails", [False, True])
+async def test_an_old_smart_dual_light_is_not_held_after_a_write(refresh_fails):
+    """The other direction. The poll says Smart Dual Light, the camera has left
+    it, and the read before the write says so. If the refresh afterwards cannot
+    read the mode again, `data` still holds the old one, and refusing on that
+    would name a mode the camera was just seen not to be in."""
+    device = _DualLight("AIMode", linked=True)
+    coordinator = _polled(device, refresh_fails=refresh_fails)
+    device.switch_to("InfraredMode")
+    read = device.async_get_channel_lighting_scheme
+
+    async def once(channel):
+        answer = await read(channel)
+        device.scheme_raises = TimeoutError()
+        return answer
+
+    device.async_get_channel_lighting_scheme = once
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert len(device.v1_writes) == 1
+    assert device.data["table.Lighting_V2[0][0][0].Mode"] == "Manual"
 
 
 # --- what the entity reports ------------------------------------------------------
@@ -323,21 +492,23 @@ def test_a_v1_only_channel_is_judged_on_its_mode_alone():
 # --- the message ------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("key", [KEY, TAKEN])
 @pytest.mark.parametrize("language", ["en", "es"])
-def test_the_message_names_the_device_the_mode_and_what_was_asked(language):
+def test_the_message_names_the_device_the_mode_and_what_was_asked(language, key):
     strings = json.loads((TRANSLATIONS / (language + ".json")).read_text("utf-8"))
-    message = strings["exceptions"][KEY]["message"]
+    message = strings["exceptions"][key]["message"]
 
     for placeholder in ("{device}", "{wanted}", "{scheme}"):
         assert placeholder in message
 
 
-def test_the_english_message_names_the_control_by_its_own_label():
+@pytest.mark.parametrize("key", [KEY, TAKEN])
+def test_the_english_message_names_the_control_by_its_own_label(key):
     """It tells the user to use a control, so it has to call it what the
     interface calls it, and name the option that works by its own label too."""
     strings = json.loads((TRANSLATIONS / "en.json").read_text("utf-8"))
     select = strings["entity"]["select"]["lighting_scheme"]
-    message = strings["exceptions"][KEY]["message"]
+    message = strings["exceptions"][key]["message"]
 
     assert select["name"] in message
     assert select["state"]["infrared"] in message

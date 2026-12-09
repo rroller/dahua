@@ -331,6 +331,12 @@ class _Coordinator:
     def uses_channel_scoped_illuminator(self):
         return self.uses_channel_scoped
 
+    def lighting_scheme_is_current(self):
+        """Whether the modes held came from the last refresh. Always, here: the
+        read that fails is covered against the real coordinator in
+        test_smart_dual_light_holds_the_infrared.py."""
+        return True
+
     async def async_refresh(self):
         self.refreshed += 1
 

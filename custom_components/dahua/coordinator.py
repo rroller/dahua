@@ -1439,6 +1439,13 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # coordinator with object.__new__ and set only what they are about.
     _lighting_v2_samples: int = 0
 
+    # Whether the illumination modes in `data` were carried over from an earlier
+    # poll because this one could not read them. A flag rather than a count,
+    # because a camera can also have them read by the whole-table fetch, which
+    # never carries anything: False is the right answer there without it having
+    # to take part.
+    _lighting_scheme_carried: bool = False
+
     # Whether this device answered magicBox.getCPUUsage and getMemoryInfo at
     # setup. Both are RPC2 only with no CGI form, so a device with RPC2 off has
     # neither sensor -- which is why this is a probe rather than an assumption.
@@ -7605,8 +7612,11 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_fetch_channel_lighting_scheme(self) -> dict:
         """Keep only this channel's previous scene modes if its read fails."""
         try:
-            return await self.client.async_get_channel_lighting_scheme(self._channel)
+            scenes = await self.client.async_get_channel_lighting_scheme(self._channel)
+            self._lighting_scheme_carried = False
+            return scenes
         except Exception:
+            self._lighting_scheme_carried = True
             _LOGGER.debug("Could not read channel illumination modes", exc_info=True)
             prefix = "table.LightingScheme[%d][" % self._channel
             return {
@@ -8292,6 +8302,16 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         can fail the overall refresh after the lighting branch has succeeded.
         """
         return self._lighting_v2_samples
+
+    def lighting_scheme_is_current(self) -> bool:
+        """Whether the illumination modes held came from the last refresh.
+
+        Not when that refresh failed, which leaves `data` as it was, nor when
+        its read of the modes failed and the previous ones were carried over.
+        An infrared write judges itself on them, and a mode from before the
+        write says nothing about whether the camera acted on it.
+        """
+        return self.last_update_success and not self._lighting_scheme_carried
 
     def get_infrared_v2_row(self):
         """(profile, index, bank) for infrared in Lighting_V2, or None.
