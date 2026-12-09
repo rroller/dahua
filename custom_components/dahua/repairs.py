@@ -93,17 +93,34 @@ class SwitchToHttpsRepairFlow(RepairsFlow):
 CHECK_AGAIN_CONNECT_SECONDS = 5.0
 
 
-async def _async_refresh_in_turn(coordinators: list) -> None:
-    """Bring the remaining channels back one at a time.
+def _entry_port(entry) -> int:
+    return int(entry.data.get(CONF_PORT) or 80)
 
-    Each was backed off on its own failures and only its own success restores
-    its interval, so without this a recorder's other channels stay unavailable
-    until their next backed-off poll, up to POLL_BACKOFF_CAP away. One at a
+
+async def _async_bring_back(hass: HomeAssistant, entries: list, channels: list) -> None:
+    """Bring back what is left at an address once one entry there has answered.
+
+    `channels` are the other channels of the entry that answered. Each was
+    backed off on its own failures and only its own success restores its
+    interval, so without this a recorder's other channels stay unavailable
+    until their next backed-off poll, up to POLL_BACKOFF_CAP away. `entries`
+    are the others on a port that is open and has not just failed: their channels
+    are refreshed, and one still waiting to be set up is set up now. One at a
     time for the reason RELOAD_STAGGER_SECONDS exists.
     """
-    for coordinator in coordinators:
+    from . import entry_coordinators
+
+    for coordinator in channels:
         await asyncio.sleep(RELOAD_STAGGER_SECONDS)
         await coordinator.async_refresh()
+    for entry in entries:
+        if entry.state is ConfigEntryState.SETUP_RETRY:
+            await asyncio.sleep(RELOAD_STAGGER_SECONDS)
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+            continue
+        for coordinator in entry_coordinators(entry).values():
+            await asyncio.sleep(RELOAD_STAGGER_SECONDS)
+            await coordinator.async_refresh()
 
 
 class CheckAgainRepairFlow(RepairsFlow):
@@ -114,8 +131,8 @@ class CheckAgainRepairFlow(RepairsFlow):
     POLL_BACKOFF_CAP apart, so a device that is back after a power cut can sit
     behind its card, unavailable, for a quarter of an hour.
 
-    The button costs a dead device nothing. It opens one TCP connection to the
-    entry's own port first, and only when that is accepted does it run a real
+    The button costs a dead device nothing. It opens one TCP connection to each
+    port its entries use first, and only when that is accepted does it run a real
     poll: so a device that is still off is not sent a login, and a wedged one
     that accepts connections and serves nothing is judged by the poll, not by
     the socket. Nothing is cleared here on hope. The card goes only when a
@@ -165,49 +182,72 @@ class CheckAgainRepairFlow(RepairsFlow):
         )
 
     async def _async_device_answers(self, entries: list) -> bool:
-        from . import async_record_host_success, entry_coordinators
+        """Whether any entry here answers, bringing the rest back if one does.
+
+        Entries at one address need not share a port: two devices behind one
+        router are told apart by nothing else. So each is judged on its own
+        port, and one that is closed says nothing about the next.
+
+        One entry is tried per port. A recorder that was never merged has an
+        entry per channel on one, and where it accepts connections and serves
+        nothing, polling each in turn would keep somebody waiting on a spinner
+        to hear the same answer eleven more times.
+        """
+        from . import async_record_host_success
         from .host import _async_probe_tcp, normalize_address
 
         address = normalize_address(self._address)
-        port = int(entries[0].data.get(CONF_PORT) or 80)
-        if not await _async_probe_tcp(
-            address, port, timeout=CHECK_AGAIN_CONNECT_SECONDS
-        ):
-            return False
+        ports = list(dict.fromkeys(_entry_port(entry) for entry in entries))
+        answers = await asyncio.gather(
+            *(
+                _async_probe_tcp(address, port, timeout=CHECK_AGAIN_CONNECT_SECONDS)
+                for port in ports
+            )
+        )
+        is_open = dict(zip(ports, answers, strict=True))
+        reachable = [entry for entry in entries if is_open[_entry_port(entry)]]
+        # A running entry first: a poll is cheaper than a setup.
+        reachable.sort(key=lambda entry: entry.state is ConfigEntryState.SETUP_RETRY)
 
-        coordinators = [
-            coordinator
-            for entry in entries
-            for coordinator in entry_coordinators(entry).values()
-        ]
-        if coordinators:
-            first, *rest = coordinators
-            await first.async_refresh()
-            if not first.last_update_success:
-                return False
+        silent = set()
+        for entry in reachable:
+            if _entry_port(entry) in silent:
+                continue
+            channels = await self._async_entry_answers(entry)
+            if channels is None:
+                silent.add(_entry_port(entry))
+                continue
             async_record_host_success(self.hass, address)
-            if rest:
-                self.hass.async_create_background_task(
-                    _async_refresh_in_turn(rest),
-                    f"dahua refresh {address} after check again",
-                )
+            self.hass.async_create_background_task(
+                _async_bring_back(
+                    self.hass,
+                    [
+                        other
+                        for other in reachable
+                        if other is not entry and _entry_port(other) not in silent
+                    ],
+                    channels,
+                ),
+                f"dahua bring back {address} after check again",
+            )
             return True
+        return False
 
-        # No channel is running: the device was down when setup ran, and Home
-        # Assistant is retrying that setup on its own timer, which also backs off.
-        waiting = [
-            entry for entry in entries if entry.state is ConfigEntryState.SETUP_RETRY
-        ]
-        if not waiting:
-            return False
-        await self.hass.config_entries.async_reload(waiting[0].entry_id)
-        if waiting[0].state is not ConfigEntryState.LOADED:
-            return False
-        async_record_host_success(self.hass, address)
-        for entry in waiting[1:]:
-            await asyncio.sleep(RELOAD_STAGGER_SECONDS)
-            self.hass.config_entries.async_schedule_reload(entry.entry_id)
-        return True
+    async def _async_entry_answers(self, entry) -> list | None:
+        """The channels of this entry still to refresh, or None if it is down."""
+        from . import entry_coordinators
+
+        if entry.state is ConfigEntryState.SETUP_RETRY:
+            # The device was down when setup ran, and Home Assistant is retrying
+            # that setup on its own timer, which also backs off.
+            await self.hass.config_entries.async_reload(entry.entry_id)
+            return [] if entry.state is ConfigEntryState.LOADED else None
+        coordinators = list(entry_coordinators(entry).values())
+        if not coordinators:
+            return None
+        first, *rest = coordinators
+        await first.async_refresh()
+        return rest if first.last_update_success else None
 
 
 class RemoveSiblingsRepairFlow(RepairsFlow):
