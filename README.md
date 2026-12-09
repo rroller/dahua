@@ -507,6 +507,12 @@ is turned on. The browser's microphone goes over WebRTC to the go2rtc inside Hom
 Assistant, which sends it to the doorbell on the RTSP backchannel of the stream.
 Measured on a DHI-VTO2311R-WP with Home Assistant 2026.11.0 (#1162).
 
+- **The button is only in the camera's own pop-up**, the one that opens when you
+  select the camera entity. Home Assistant's dashboard cards play the stream without
+  it, and a custom card has its own rules for its own microphone. If the pop-up is
+  playing over HLS instead of WebRTC, the button is greyed out. Two-way audio is not
+  part of `supported_features`, so a `2` there (streaming) is normal on a camera that
+  can be talked to. Read from the source of Home Assistant 2026.12.1.
 - **The browser needs HTTPS** to open the microphone. Over plain `http://` the
   button is there, but talking does not start. The companion app on a plain HTTP
   internal URL is the same.
@@ -527,6 +533,13 @@ Measured on a DHI-VTO2311R-WP with Home Assistant 2026.11.0 (#1162).
   DH-IPC-HDW2549T-S-PV, #1253), so if a dashboard keeps the main stream open in
   H.265 while you talk on the sub stream, picking `Sub stream only` prevents the
   main stream from holding the backchannel.
+  **Choose a stream nothing else plays.** Having the chosen stream open in one
+  camera pop-up can stop another device from talking. @defre92 measured it on two of
+  those cameras: with `Main stream only`, a phone could talk while a wall tablet
+  showed only the dashboard, and no longer once the tablet opened the main stream's
+  pop-up; with `Sub stream only`, every view on the main entity and the talk
+  button used from the `_sub` entity, both worked at once. The `_sub` entity is
+  disabled until you enable it.
 - **A camera entity whose *Orientation* is set has no talk button.** With anything
   but "No transform" in the entity's settings, Home Assistant plays the stream
   through ffmpeg to turn the picture, and the talk-back track does not survive
