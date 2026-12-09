@@ -128,6 +128,37 @@ def _refreshed_scheme_holding_infrared(coordinator) -> str | None:
     return scheme_holding_infrared(coordinator.data, coordinator.get_channel(), row[0])
 
 
+async def _async_scheme_behind_a_refusal(coordinator) -> tuple[bool, str | None]:
+    """Whether the illumination mode is known now, and the one holding the emitter.
+
+    Asked when a path has just been refused outright, before that is remembered.
+    The refusal may be the mode's and not the path's, the refresh that would
+    otherwise say so has not run, and a path remembered as refused stays so
+    until reload (review of #1274).
+
+    One read, on a refusal only. A channel that reports no mode is not asked:
+    nothing there can hold the emitter, and its refusals are learnt as they
+    always were.
+    """
+    row = coordinator.get_infrared_v2_row()
+    if row is None:
+        return True, None
+    channel = coordinator.get_channel()
+    key = "table.LightingScheme[{0}][{1}].LightingMode".format(channel, row[0])
+    if (coordinator.data or {}).get(key) is None:
+        return True, None
+    try:
+        fresh = await coordinator.client.async_get_channel_lighting_scheme(channel)
+    except Exception:  # pylint: disable=broad-except
+        _LOGGER.debug(
+            "Could not read channel %s's illumination mode after a refused write",
+            channel,
+            exc_info=True,
+        )
+        return False, None
+    return True, scheme_holding_infrared(fresh, channel, row[0])
+
+
 def infrared_transports(coordinator) -> list:
     """The write paths available for this channel, in the order to try them.
 
@@ -226,7 +257,8 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
     first answer comes from the last poll, and a camera put into Smart Dual
     Light since then passes it. Where the refresh could not read the mode,
     the write is judged on its readback alone, as on a camera that reports no
-    mode at all, but nothing is learnt against a path.
+    mode at all, but nothing is learnt against a path. And it is asked when a
+    write is refused outright, which never reaches that refresh.
     """
     device = coordinator.get_device_name()
     channel = coordinator.get_channel()
@@ -289,14 +321,26 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
         except WRITE_FAILED as err:
             last = err
             if refusals.refusal_is_outright(err):
-                # Learnt, and the next path is tried in the same press rather
-                # than making the user click again to discover the fallback.
-                refusals.remember(
-                    coordinator,
-                    path,
-                    dahua_utils.describe_write_refusal(err),
-                    instead=instead,
-                )
+                known, holding = await _async_scheme_behind_a_refusal(coordinator)
+                if mode != "Auto" and holding is not None:
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="infrared_taken_by_lighting_scheme",
+                        translation_placeholders={
+                            "device": device,
+                            "wanted": mode,
+                            "scheme": holding,
+                        },
+                    ) from err
+                if known and holding is None:
+                    # Learnt, and the next path is tried in the same press rather
+                    # than making the user click again to discover the fallback.
+                    refusals.remember(
+                        coordinator,
+                        path,
+                        dahua_utils.describe_write_refusal(err),
+                        instead=instead,
+                    )
                 continue
             # Not a refusal -- a timeout or a dropped connection says nothing
             # about whether this path works, so do not burn the fallback on it.
@@ -325,7 +369,7 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
         scheme_is_current = coordinator.lighting_scheme_is_current()
         holding = _refreshed_scheme_holding_infrared(coordinator)
         if mode != "Auto" and scheme_is_current and holding is not None:
-            # Its own message, because the one above says nothing was sent.
+            # Its own message, because the first one says nothing was sent.
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="infrared_taken_by_lighting_scheme",

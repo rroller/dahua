@@ -61,6 +61,7 @@ from .test_light import _Coordinator, _light
 from .test_the_v1_lighting_table_can_be_a_decoy import (
     _Device,
     _coordinator,
+    _response_error,
     _rows,
     _v1_refused,
     _v2_refused,
@@ -301,10 +302,17 @@ class _DualLight(_Device):
         self.data.update(_scheme(0, 0, scheme))
         self.scheme_reads = 0
         self.scheme_raises = None
+        self.v1_raises = None
 
     def switch_to(self, scheme):
         """Somebody changes it in the camera's own web page."""
         self.data.update(_scheme(0, 0, scheme))
+
+    async def async_set_lighting_v1_mode(self, *args):
+        if self.v1_raises is not None:
+            self.v1_writes.append(args)
+            raise self.v1_raises
+        await super().async_set_lighting_v1_mode(*args)
 
     async def async_get_channel_lighting_scheme(self, channel):
         self.scheme_reads += 1
@@ -437,6 +445,101 @@ async def test_an_old_smart_dual_light_is_not_held_after_a_write(refresh_fails):
 
     assert len(device.v1_writes) == 1
     assert device.data["table.Lighting_V2[0][0][0].Mode"] == "Manual"
+
+
+# --- a write refused outright ------------------------------------------------------
+#
+# The second half of @rroller's finding. A 403 never reaches the refresh above,
+# so v1 was remembered as refused before anyone had asked which mode the camera
+# was in, and stayed refused after it was put back.
+
+
+@pytest.mark.parametrize("wanted", ["Manual", "Off"])
+async def test_a_refusal_under_smart_dual_light_is_not_held_against_the_path(wanted):
+    device = _DualLight("InfraredMode")
+    coordinator = _polled(device)
+    device.switch_to("AIMode")
+    device.v1_raises = _response_error(403, "Forbidden")
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, wanted, 100)
+
+    assert caught.value.translation_key == TAKEN
+    assert caught.value.translation_placeholders["scheme"] == "AIMode"
+    assert device.v2_writes == []
+    assert not _v1_refused(coordinator)
+    assert not _v2_refused(coordinator)
+
+    device.switch_to("InfraredMode")
+    device.v1_raises = None
+    device.linked = True
+    device.v1_writes.clear()
+    await coordinator.async_refresh()
+    await async_write_infrared_mode(coordinator, wanted, 100)
+
+    assert len(device.v1_writes) == 1, "the path is tried again once the mode is back"
+
+
+async def test_the_last_path_refused_is_not_held_against_it_either():
+    device = _DualLight("InfraredMode", v2_write_raises=_response_error(403, "No"))
+    coordinator = _polled(device)
+    refusals.remember(coordinator, refusals.INFRARED_V1, "ignored")
+    device.switch_to("AIMode")
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert caught.value.translation_key == TAKEN
+    assert not _v2_refused(coordinator)
+
+
+async def test_a_refusal_in_infrared_mode_is_still_learnt():
+    """The control: the path really is refused, and is not asked again."""
+    device = _DualLight("InfraredMode")
+    coordinator = _polled(device)
+    device.v1_raises = _response_error(403, "Forbidden")
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert _v1_refused(coordinator)
+    assert len(device.v2_writes) == 1
+
+
+async def test_a_refusal_with_the_mode_unreadable_moves_on_and_teaches_nothing():
+    device = _DualLight("InfraredMode")
+    coordinator = _polled(device)
+    device.v1_raises = _response_error(403, "Forbidden")
+    device.scheme_raises = TimeoutError()
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert not _v1_refused(coordinator)
+    assert len(device.v2_writes) == 1
+
+
+async def test_handing_it_back_is_refused_and_teaches_nothing():
+    """`Auto` is not stopped by the mode, so it goes on to the next table."""
+    device = _DualLight("InfraredMode")
+    coordinator = _polled(device)
+    device.switch_to("AIMode")
+    device.v1_raises = _response_error(403, "Forbidden")
+
+    await async_write_infrared_mode(coordinator, "Auto", 50)
+
+    assert not _v1_refused(coordinator)
+    assert device.data["table.Lighting_V2[0][0][0].Mode"] == "Auto"
+
+
+async def test_a_refusal_on_a_camera_with_no_mode_costs_no_read():
+    device = _DualLight("InfraredMode")
+    del device.data["table.LightingScheme[0][0].LightingMode"]
+    coordinator = _coordinator(device)
+    device.v1_raises = _response_error(403, "Forbidden")
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert device.scheme_reads == 0
+    assert _v1_refused(coordinator)
 
 
 # --- what the entity reports ------------------------------------------------------
