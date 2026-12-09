@@ -105,6 +105,43 @@ def _readback_is_fresh(coordinator, samples_before: int) -> bool:
     )
 
 
+async def _async_write_v2_rows(coordinator, mode: str, brightness: int) -> None:
+    """Write the mode to every Lighting_V2 row this channel may be using.
+
+    One row, except on a camera that switches between Day and Night by itself:
+    see `get_infrared_other_v2_rows`. Each profile has its own level there, and
+    @sdrapha's had Day at 100 and Night at 1 (#1230). A press that keeps the
+    level shown leaves the other row's level alone too, so picking a mode does
+    not copy Night's level over Day's; a press that sets a level sets both.
+    """
+    channel = coordinator.get_channel()
+    others = coordinator.get_infrared_other_v2_rows()
+    keeps_level = bool(others) and brightness == coordinator.get_infrared_level()
+    for row in [coordinator.get_infrared_v2_row(), *others]:
+        profile, index, bank = row
+        level = brightness
+        if keeps_level and row in others:
+            held = coordinator.data.get(
+                f"table.Lighting_V2[{channel}][{profile}][{index}].{bank}[0].Light"
+            )
+            level = brightness if held is None else held
+        await coordinator.client.async_set_lighting_v2_mode(
+            channel, mode, level, profile, index, bank
+        )
+
+
+def _other_row_not_in(coordinator, mode: str) -> str | None:
+    """The mode of a second row that did not take the write, or None."""
+    channel = coordinator.get_channel()
+    for profile, index, _bank in coordinator.get_infrared_other_v2_rows():
+        held = coordinator.data.get(
+            f"table.Lighting_V2[{channel}][{profile}][{index}].Mode"
+        )
+        if held and held != mode:
+            return held
+    return None
+
+
 def forget_refused_infrared_writes(coordinator=None) -> None:
     """Drop what was learnt, so the device is asked again.
 
@@ -159,10 +196,7 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
         instead = untried[position + 1] if position + 1 < len(untried) else None
         try:
             if path == refusals.INFRARED_V2:
-                profile, index, bank = coordinator.get_infrared_v2_row()
-                await coordinator.client.async_set_lighting_v2_mode(
-                    channel, mode, brightness, profile, index, bank
-                )
+                await _async_write_v2_rows(coordinator, mode, brightness)
             else:
                 await coordinator.client.async_set_lighting_v1_mode(
                     channel,
@@ -202,6 +236,8 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
         samples_before = coordinator.lighting_v2_samples() if reads_v2 else 0
         await coordinator.async_refresh()
         reported = coordinator.get_infrared_mode()
+        if reported == mode:
+            reported = _other_row_not_in(coordinator, mode) or reported
         if not reported or reported == mode:
             # Empty means no Lighting row for this channel at all, so there is
             # nothing to compare against, and raising would put an error on

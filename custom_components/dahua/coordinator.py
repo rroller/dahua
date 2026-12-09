@@ -53,8 +53,10 @@ from .client import (
 )
 from .late import async_notify_capability_discovered, async_notify_late_work_settled
 from .profile import (
+    DAY_NIGHT_SWITCH_PROFILES,
     PROFILE_MANAGEMENT_VALUES_BY_OPTION,
     ProfileScheduleTimes,
+    profile_switches_by_itself,
     resolve_profile_management_mode,
     resolve_profile_schedule_times,
     video_in_mode_channel_is_rejected,
@@ -1437,6 +1439,11 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # On the class as well as in __init__ because a great many tests build a
     # coordinator with object.__new__ and set only what they are about.
     _lighting_v2_samples: int = 0
+
+    # Whether this channel moves between its Day and Night profiles by itself,
+    # so that `_profile_mode` cannot be believed. Kept across a poll that could
+    # not read VideoInMode, as `_profile_mode` is.
+    _profile_switches_by_itself: bool = False
 
     # Whether this device answered magicBox.getCPUUsage and getMemoryInfo at
     # setup. Both are RPC2 only with no CGI form, so a device with RPC2 off has
@@ -4176,6 +4183,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                         self._channel,
                     ):
                         self._profile_mode = self.read_profile_mode(mode_data)
+                        self._profile_switches_by_itself = profile_switches_by_itself(
+                            mode_data, self._channel
+                        )
                     profile_capability_changed = self._observe_profile_management(
                         mode_data
                     )
@@ -8284,8 +8294,35 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         None means this channel has no v2 row and the v1 `Lighting` table is all
         there is. On the recorder this was measured on, the channels that do have
         one are writable through it while v1 is refused outright.
+
+        The Night row on a camera that switches profiles by itself. Which one is
+        live cannot be read there, and infrared is for the dark, when it is
+        Night (#1230).
         """
-        return infrared_v2_row(self.data, self._channel, self.get_profile_mode())
+        profile = (
+            DAY_NIGHT_SWITCH_PROFILES[0]
+            if self._profile_switches_by_itself
+            else self.get_profile_mode()
+        )
+        return infrared_v2_row(self.data, self._channel, profile)
+
+    def get_infrared_other_v2_rows(self) -> list:
+        """The rows an infrared write has to reach besides `get_infrared_v2_row`.
+
+        Empty everywhere but on a camera that switches between Day and Night by
+        itself. Either row may be the live one there and the camera does not say
+        which, so a write to one is a write the camera may be ignoring. Asking
+        for Off means off whichever it is on, now or after it next switches.
+        """
+        if not self._profile_switches_by_itself:
+            return []
+        rows = dict.fromkeys(
+            infrared_v2_row(self.data, self._channel, profile)
+            for profile in DAY_NIGHT_SWITCH_PROFILES
+        )
+        return [
+            row for row in rows if row is not None and row != self.get_infrared_v2_row()
+        ]
 
     def infrared_reads_lighting_v2(self) -> bool:
         """Whether this channel's infrared state should be *read* from Lighting_V2.
