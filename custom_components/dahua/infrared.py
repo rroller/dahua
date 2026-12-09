@@ -52,7 +52,14 @@ def infrared_transports(coordinator) -> list:
     appended only when the device serves a row there, and is reached only once v1
     has refused -- see `infrared_transport` in coordinator.py for why the rule is
     "what the device accepts" and not "what the device reports it has".
+
+    Only v2 on a camera that switches between Day and Night by itself. v1 is one
+    row there, and cannot reach both profiles. Nor can the check after it always
+    tell: on a light already on, a new level written to a v1 row that drives
+    nothing reads back `Manual` as asked, and v2 was never tried (#1230).
     """
+    if coordinator.get_infrared_other_v2_rows():
+        return [refusals.INFRARED_V2]
     paths = [refusals.INFRARED_V1]
     if coordinator.get_infrared_v2_row() is not None:
         paths.append(refusals.INFRARED_V2)
@@ -105,26 +112,33 @@ def _readback_is_fresh(coordinator, samples_before: int) -> bool:
     )
 
 
-async def _async_write_v2_rows(coordinator, mode: str, brightness: int) -> None:
+def _stored_level(coordinator, row: str, bank: str | None, otherwise: int):
+    """The level this row holds now, or `otherwise` where it reports none."""
+    held = coordinator.data.get(f"table.{row}.{bank}[0].Light")
+    return otherwise if held in (None, "") else held
+
+
+async def _async_write_v2_rows(
+    coordinator, mode: str, brightness: int, level_given: bool
+) -> None:
     """Write the mode to every Lighting_V2 row this channel may be using.
 
     One row, except on a camera that switches between Day and Night by itself:
     see `get_infrared_other_v2_rows`. Each profile has its own level there, and
-    @sdrapha's had Day at 100 and Night at 1 (#1230). A press that keeps the
-    level shown leaves the other row's level alone too, so picking a mode does
-    not copy Night's level over Day's; a press that sets a level sets both.
+    @sdrapha's had Day at 100 and Night at 1 (#1230). So a press that named no
+    level leaves each row the one it holds, and a press that named one sets both.
     """
     channel = coordinator.get_channel()
     others = coordinator.get_infrared_other_v2_rows()
-    keeps_level = bool(others) and brightness == coordinator.get_infrared_level()
-    for row in [coordinator.get_infrared_v2_row(), *others]:
-        profile, index, bank = row
+    for profile, index, bank in [coordinator.get_infrared_v2_row(), *others]:
         level = brightness
-        if keeps_level and row in others:
-            held = coordinator.data.get(
-                f"table.Lighting_V2[{channel}][{profile}][{index}].{bank}[0].Light"
+        if others and not level_given:
+            level = _stored_level(
+                coordinator,
+                f"Lighting_V2[{channel}][{profile}][{index}]",
+                bank,
+                brightness,
             )
-            level = brightness if held is None else held
         await coordinator.client.async_set_lighting_v2_mode(
             channel, mode, level, profile, index, bank
         )
@@ -155,10 +169,17 @@ def forget_refused_infrared_writes(coordinator=None) -> None:
         refusals.forget(coordinator, path)
 
 
-async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> None:
+async def async_write_infrared_mode(
+    coordinator, mode: str, brightness: int, *, level_given: bool = True
+) -> None:
     """Write one infrared mode and brightness, and raise if it did not take.
 
     `mode` is the device's own spelling: `Auto`, `Manual` or `Off`.
+
+    `level_given` is whether somebody asked for `brightness`, as opposed to the
+    caller filling it in for a change of mode. The number cannot say: turning
+    the light off arrives here as 100, and a level asked for can equal the one
+    already held. Only a camera with a level per profile treats them apart.
 
     Refreshes before checking, because the check is against what the device
     reports rather than what it was asked, and reads the *mode* rather than
@@ -196,7 +217,7 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
         instead = untried[position + 1] if position + 1 < len(untried) else None
         try:
             if path == refusals.INFRARED_V2:
-                await _async_write_v2_rows(coordinator, mode, brightness)
+                await _async_write_v2_rows(coordinator, mode, brightness, level_given)
             else:
                 await coordinator.client.async_set_lighting_v1_mode(
                     channel,

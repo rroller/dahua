@@ -18,7 +18,7 @@ while `Lighting_V2[0][1][0]` stayed on Manual and the light stayed on.
 There is no known reading of the live profile, so the write goes to both rows
 and the Night one is shown. `_IP8M` below is the first camera's own tables,
 including the older `Lighting` table sitting one row out of step: its row 0 has
-no partner in `Lighting_V2`, which is why the v1 write moves nothing there.
+no partner in `Lighting_V2`, so a write there moves nothing.
 """
 
 import pytest
@@ -27,8 +27,12 @@ from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.dahua import DahuaDataUpdateCoordinator
 from custom_components.dahua.infrared import async_write_infrared_mode
+from custom_components.dahua.light import DahuaInfraredLight
 from custom_components.dahua.profile import profile_switches_by_itself
+from custom_components.dahua.select import DahuaInfraredModeSelect
 
+from .test_light import _light
+from .test_the_camera_services import _camera
 from .test_the_v1_lighting_table_can_be_a_decoy import (
     _Device,
     _coordinator as _device_coordinator,
@@ -143,6 +147,8 @@ class _IP8M(_Device):
         await super().async_set_lighting_v2_mode(
             channel, mode, brightness, profile, index, bank
         )
+        row = f"table.Lighting_V2[{channel}][{profile}][{index}]."
+        self.data[row + bank + "[0].Light"] = str(brightness)
         if profile == self.stuck:
             self.data[NIGHT + "Mode"], self.data[DAY + "Mode"] = before
 
@@ -170,17 +176,27 @@ async def test_off_turns_off_the_row_the_camera_is_on_at_night():
     assert coordinator.is_infrared_light_on() is False
 
 
-async def test_the_next_press_goes_straight_to_both_rows():
+async def test_the_old_table_is_not_written():
+    """It is one row, and cannot reach both profiles."""
     device = _IP8M()
     coordinator = _coordinator(device)
+
     await async_write_infrared_mode(coordinator, "Off", 100)
-    device.v2_writes.clear()
 
-    await async_write_infrared_mode(coordinator, "Manual", 60)
+    assert device.v1_writes == []
+    assert not _v1_refused(coordinator)
 
-    assert len(device.v1_writes) == 1, "only the first press tried the old table"
-    assert [write[3] for write in device.v2_writes] == ["1", "0"]
-    assert device.data[NIGHT + "Mode"] == device.data[DAY + "Mode"] == "Manual"
+
+async def test_a_new_level_on_a_light_already_on_reaches_the_light():
+    """The mode does not change, so a check on the mode cannot tell that a write
+    to the old table went nowhere."""
+    device = _IP8M()
+    coordinator = _coordinator(device)
+    assert coordinator.is_infrared_light_on() is True
+
+    await _light(DahuaInfraredLight, coordinator).async_turn_on(brightness=102)
+
+    assert _levels(device) == ("40", "40")
 
 
 async def test_a_camera_that_does_not_switch_writes_one_row():
@@ -193,28 +209,91 @@ async def test_a_camera_that_does_not_switch_writes_one_row():
     assert device.v2_writes == [(0, "Off", 100, "0", 0, "MiddleLight")]
 
 
-async def test_picking_a_mode_leaves_each_profile_its_own_level():
-    """The select passes the level shown, which is Night's. Day keeps its 100."""
-    device = _IP8M(day="Off", night="Off")
+def _levels(device):
+    return device.data[DAY + LEVEL], device.data[NIGHT + LEVEL]
+
+
+# Through the entities, because what is at stake is whether the press named a
+# level, and only they know. Comparing the number with Night's was wrong both
+# ways: Off arrives as 100, and a level asked for can equal Night's (review of
+# #1279).
+
+
+@pytest.mark.parametrize("press", ["on", "off", "auto"])
+async def test_a_press_that_names_no_level_leaves_each_profile_its_own(press):
+    device = _IP8M()
+    if press == "on":
+        device = _IP8M(day="Off", night="Off")
     coordinator = _coordinator(device)
 
-    await async_write_infrared_mode(
-        coordinator, "Auto", coordinator.get_infrared_level()
-    )
+    if press == "auto":
+        await _light(DahuaInfraredModeSelect, coordinator).async_select_option("auto")
+    elif press == "on":
+        await _light(DahuaInfraredLight, coordinator).async_turn_on()
+    else:
+        await _light(DahuaInfraredLight, coordinator).async_turn_off()
 
-    assert [(write[3], int(write[2])) for write in device.v2_writes] == [
-        ("1", 1),
-        ("0", 100),
-    ]
+    wanted = {"on": "Manual", "off": "Off", "auto": "Auto"}[press]
+    assert device.data[DAY + "Mode"] == device.data[NIGHT + "Mode"] == wanted
+    assert _levels(device) == ("100", "1")
 
 
-async def test_setting_a_level_sets_both():
+@pytest.mark.parametrize("asked,level", [(3, "1"), (102, "40"), (255, "100")])
+async def test_a_level_asked_for_is_set_on_both(asked, level):
+    """Including 1, which Night already holds, and 100, which Day does."""
     device = _IP8M(day="Off", night="Off")
+    light = _light(DahuaInfraredLight, _coordinator(device))
+
+    await light.async_turn_on(brightness=asked)
+
+    assert _levels(device) == (level, level)
+
+
+@pytest.mark.parametrize(
+    "fields,levels",
+    [({}, ("100", "1")), ({"brightness": 40}, ("40", "40"))],
+    ids=["no brightness", "brightness 40"],
+)
+async def test_the_service_sets_a_level_only_when_given_one(fields, levels):
+    """Handing the light back with `mode: Auto` alone used to arrive as 100."""
+    device = _IP8M()
+    camera = _camera(_coordinator(device))
+    camera._logical_channel = 0
+
+    await camera.async_set_infrared_mode(mode="Auto", **fields)
+
+    assert device.data[NIGHT + "Mode"] == "Auto"
+    assert _levels(device) == levels
+
+
+async def test_the_service_without_a_level_still_sends_full_elsewhere():
+    device = _IP8M(linked=True)
+    camera = _camera(_coordinator(device, switches=False))
+    camera._logical_channel = 0
+
+    await camera.async_set_infrared_mode(mode="Auto")
+
+    assert device.v1_writes == [(0, "Auto", 100, "0", "MiddleLight")]
+
+
+async def test_a_row_that_reports_no_level_takes_the_one_offered():
+    device = _IP8M()
+    del device.data[NIGHT + LEVEL]
     coordinator = _coordinator(device)
 
-    await async_write_infrared_mode(coordinator, "Manual", 40)
+    await async_write_infrared_mode(coordinator, "Off", 70, level_given=False)
 
-    assert [write[2] for write in device.v2_writes] == [40, 40]
+    assert _levels(device) == ("100", "70")
+
+
+async def test_a_camera_that_does_not_switch_still_turns_off_at_full():
+    """What every other camera has always been sent."""
+    device = _IP8M(linked=True)
+    light = _light(DahuaInfraredLight, _coordinator(device, switches=False))
+
+    await light.async_turn_off()
+
+    assert device.v1_writes == [(0, "Off", 100, "0", "MiddleLight")]
 
 
 @pytest.mark.parametrize("stuck", ["0", "1"])
@@ -240,7 +319,6 @@ async def test_night_already_right_does_not_hide_a_wrong_day_row():
     await async_write_infrared_mode(coordinator, "Off", 100)
 
     assert device.data[DAY + "Mode"] == "Off"
-    assert _v1_refused(coordinator)
 
 
 # --- what is shown --------------------------------------------------------------

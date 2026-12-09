@@ -22,6 +22,7 @@ machinery and would say nothing more about the decisions made here.
 """
 
 import pytest
+import voluptuous as vol
 
 from custom_components.dahua import camera as camera_module
 
@@ -108,9 +109,11 @@ class _Platform:
 
     def __init__(self):
         self.registered = []
+        self.schemas = {}
 
     def async_register_entity_service(self, name, *args, **kwargs):
         self.registered.append(name)
+        self.schemas[name] = args[0] if args else None
 
 
 @pytest.fixture
@@ -323,3 +326,13 @@ async def test_a_recorder_where_no_channel_has_one_still_does_not_get_it(setup):
 
     assert camera_module.SERVICE_SET_INFRARED_MODE not in setup.platform.registered
     assert camera_module.SERVICE_SET_ILLUMINATOR_MODE not in setup.platform.registered
+
+
+async def test_the_infrared_service_does_not_invent_a_brightness(setup):
+    """A default here is indistinguishable from a level somebody asked for, and
+    a camera with a level per profile lost Night's to it (review of #1279)."""
+    await setup(_Coordinator(infrared=True))
+    schema = vol.Schema(setup.platform.schemas["set_infrared_mode"])
+
+    assert schema({"mode": "Auto"}) == {"mode": "Auto"}
+    assert schema({"mode": "On", "brightness": 1})["brightness"] == 1
