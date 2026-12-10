@@ -52,11 +52,20 @@ def _table_with_wrap_depth(wrap_depth):
     return [owner]
 
 
+def _row_at_wrap_depth(table, wrap_depth):
+    row = table[0]
+
+    for _ in range(wrap_depth):
+        row = row[0]
+
+    return row
+
+
 @pytest.mark.parametrize("wrap_depth", [0, 1, 2])
-async def test_actual_writer_sends_the_row_unwrapped(wrap_depth):
+async def test_actual_writer_preserves_the_reported_layout(wrap_depth):
     before = _table_with_wrap_depth(wrap_depth)
-    wanted = _table_with_wrap_depth(0)
-    wanted[0].update(
+    wanted = deepcopy(before)
+    _row_at_wrap_depth(wanted, wrap_depth).update(
         Mode=1,
         Config=[0, 1],
     )
@@ -232,8 +241,8 @@ async def test_poll_discovers_the_selector_when_the_mode_shape_becomes_supported
 
 async def test_profile_management_readback_can_change_physical_nesting():
     before = [[[{"Mode": 0, "Config": [2], "Future": {"keep": 7}}]]]
-    written = [{"Mode": 1, "Config": [0, 1], "Future": {"keep": 7}}]
-    readback = [{"Mode": 1, "Config": [0, 1], "Future": {"keep": 7}}]
+    written = [[[{"Mode": 1, "Config": [0, 1], "Future": {"keep": 7}}]]]
+    readback = [[{"Mode": 1, "Config": [0, 1], "Future": {"keep": 7}}]]
     rpc = SimpleNamespace(
         get_config=AsyncMock(side_effect=[{"table": before}, {"table": readback}]),
         set_config=AsyncMock(),

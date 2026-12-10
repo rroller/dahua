@@ -98,13 +98,15 @@ async def test_a_second_channel_is_written_without_disturbing_the_first():
     assert device.table == wanted
 
 
-async def test_a_camera_already_nested_is_put_right_for_the_changed_row_only():
-    """The row being written goes back flat; every other row exactly as read."""
+async def test_a_row_that_was_already_nested_keeps_its_depth():
+    """Not repaired: nobody has shown every wrapper is damage. Only the field moves."""
     device = _Device([[[_row()]], [[_row()]]])
 
     await _client(device).async_set_profile_management(0, "full_time_day")
 
-    assert device.table == [_row(config=(0,)), [[_row()]]]
+    assert device.table == [[[_row(config=(0,))]], [[_row()]]]
+    assert device.sent[0]["table"] == device.table
+    assert "channel" not in device.sent[0]
 
 
 async def test_a_write_to_another_channel_leaves_a_nested_row_as_it_was():
@@ -121,7 +123,9 @@ class _WrappedDevice(_Device):
     async def request(self, method, params=None, **kwargs):
         response = await super().request(method, params, **kwargs)
         if method == "configManager.setConfig":
-            self.table = [[row] for row in params["table"]]
+            self.table = [
+                [row[0] if isinstance(row, list) else row] for row in params["table"]
+            ]
         return response
 
 

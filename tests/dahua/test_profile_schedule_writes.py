@@ -99,12 +99,16 @@ async def test_schedule_readback_can_change_physical_nesting():
         ]
     ]
     written = [
-        {
-            "Config": [0, 1],
-            "Mode": 1,
-            "TimeSection": [["1 08:23:00-17:47:00"]],
-            "Future": {"keep": True},
-        }
+        [
+            [
+                {
+                    "Config": [0, 1],
+                    "Mode": 1,
+                    "TimeSection": [["1 08:23:00-17:47:00"]],
+                    "Future": {"keep": True},
+                }
+            ]
+        ]
     ]
     readback = [
         {

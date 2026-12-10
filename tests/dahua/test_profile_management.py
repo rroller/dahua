@@ -100,7 +100,7 @@ def test_config_ex_does_not_override_management_mode():
 
 @pytest.mark.parametrize("option", PROFILE_MANAGEMENT_OPTIONS)
 @pytest.mark.parametrize("wrap_depth", [0, 1, 2])
-def test_writer_unwraps_a_nested_videoinmode_row(option, wrap_depth):
+def test_writer_preserves_the_reported_videoinmode_layout(option, wrap_depth):
     row = {
         "Config": [2],
         "Mode": 0,
@@ -122,8 +122,17 @@ def test_writer_unwraps_a_nested_videoinmode_row(option, wrap_depth):
     assert wanted[1] == before[1]
     assert resolve_profile_management_table(wanted, 0) == option
 
-    assert wanted[0]["TimeSection"] == row["TimeSection"]
-    assert wanted[0]["FutureFirmwareField"] == {"keep": True}
+    target_before = before[0]
+    target_after = wanted[0]
+
+    for _ in range(wrap_depth):
+        assert isinstance(target_after, list)
+        assert len(target_after) == 1
+        target_before = target_before[0]
+        target_after = target_after[0]
+
+    assert target_after["TimeSection"] == target_before["TimeSection"]
+    assert target_after["FutureFirmwareField"] == {"keep": True}
 
 
 def test_writer_rejects_a_missing_channel():
