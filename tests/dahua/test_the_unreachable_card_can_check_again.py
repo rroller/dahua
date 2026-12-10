@@ -17,6 +17,7 @@ from custom_components.dahua import host as host_module
 from custom_components.dahua import (
     ISSUE_UNREACHABLE,
     UNREACHABLE_AFTER_FAILURES,
+    async_record_host_auth_refusal,
     async_record_host_failure,
 )
 from custom_components.dahua.const import DOMAIN
@@ -44,8 +45,37 @@ def _no_sleep(monkeypatch):
     monkeypatch.setattr("custom_components.dahua.repairs.asyncio.sleep", _instant)
 
 
+@pytest.fixture(autouse=True)
+def web_server(monkeypatch):
+    """Whether anything serves HTTP on each port, and every port asked.
+
+    Nothing does unless a test says so: that is the wedged device, which is what
+    an open port with a failing poll was before anything else was asked of it.
+    """
+
+    class Server:
+        serving = set()
+        asked = []
+
+    server = Server()
+    server.serving, server.asked = set(), []
+
+    async def fake(address, port, use_https, timeout=5.0):
+        server.asked.append((address, port, use_https, timeout))
+        return port in server.serving
+
+    monkeypatch.setattr(host_module, "_async_probe_http", fake)
+    return server
+
+
 class FakeCoordinator:
-    """Only what the flow touches: a refresh, and whether it worked."""
+    """Only what the flow touches: a refresh, and whether it worked.
+
+    `refused_for` is the entry whose login the device refuses, recorded as the
+    real coordinator records it.
+    """
+
+    refused_for = None
 
     def __init__(self, answers: bool) -> None:
         self._answers = answers
@@ -55,21 +85,33 @@ class FakeCoordinator:
     async def async_refresh(self) -> None:
         self.refreshes += 1
         self.last_update_success = self._answers
+        if self.refused_for is not None:
+            async_record_host_auth_refusal(ADDRESS, self.refused_for.entry_id)
 
 
-def _entry(hass, *, address=ADDRESS, port="80", coordinators=None, serial=0):
+def _entry(
+    hass,
+    *,
+    address=ADDRESS,
+    port="80",
+    coordinators=None,
+    serial=0,
+    password="p",
+    **extra,
+):
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Doorbell",
         unique_id=f"SERIAL_{address}_{port}_{serial}",
         data={
             "username": "u",
-            "password": "p",
+            "password": password,
             "address": address,
             "port": port,
             "rtsp_port": "554",
             "channel": 0,
             "name": "Doorbell",
+            **extra,
         },
     )
     entry.add_to_hass(hass)
@@ -398,6 +440,167 @@ async def test_a_wedged_port_is_polled_once_however_many_entries_share_it(
 
     assert result["errors"] == {"base": "still_unreachable"}
     assert sum(channel.refreshes for channel in channels) == 1
+
+
+# --- one entry failing is not the device failing ------------------------------------
+#
+# Found by @rroller in review: an entry with a wrong password was polled, failed,
+# and took every other entry on its port with it.
+
+
+async def test_a_wrong_password_does_not_hide_a_working_entry(
+    hass, monkeypatch, web_server
+):
+    """Same device, same port, two accounts. The older one is wrong."""
+    wrong, working = FakeCoordinator(answers=False), FakeCoordinator(answers=True)
+    wrong.refused_for = _entry(hass, coordinators=[wrong], password="old")
+    entry = _entry(hass, coordinators=[working], serial=1)
+    await _raise_card(hass, monkeypatch, entry)
+    _port(monkeypatch, True)
+
+    result = await _flow(hass).async_step_confirm({})
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert result["type"] == "create_entry"
+    assert _card(hass) is None
+    assert working.refreshes == 1
+    assert wrong.refreshes == 1, "refused once, and not sent again behind the card"
+    assert web_server.asked == [], "a refused login is already an answer"
+
+
+async def test_a_refused_login_is_not_sent_again_for_its_other_entries(
+    hass, monkeypatch, web_server
+):
+    """Dahua locks an address out after a few, for thirty minutes. An unmerged
+    recorder has an entry per channel, all on the one account."""
+    web_server.serving = {80}
+    channels = [FakeCoordinator(answers=False) for _ in range(6)]
+    for number, channel in enumerate(channels):
+        channel.refused_for = entry = _entry(
+            hass, coordinators=[channel], serial=number
+        )
+    await _raise_card(hass, monkeypatch, entry)
+    _port(monkeypatch, True)
+
+    result = await _flow(hass).async_step_confirm({})
+
+    assert result["errors"] == {"base": "still_unreachable"}
+    assert sum(channel.refreshes for channel in channels) == 1
+
+
+async def test_the_same_account_on_another_port_is_still_tried(hass, monkeypatch):
+    """Another port is another device, and may well accept it."""
+    wrong, working = FakeCoordinator(answers=False), FakeCoordinator(answers=True)
+    wrong.refused_for = _entry(hass, port="80", coordinators=[wrong])
+    entry = _entry(hass, port="8080", coordinators=[working])
+    await _raise_card(hass, monkeypatch, entry)
+    _port(monkeypatch, True)
+
+    result = await _flow(hass).async_step_confirm({})
+
+    assert result["type"] == "create_entry"
+    assert working.refreshes == 1
+
+
+async def test_an_old_refusal_does_not_stop_the_next_entry(
+    hass, monkeypatch, web_server
+):
+    """Only a refusal this check caused counts. One from before may be a password
+    that has since been put right, and this failure is something else."""
+    web_server.serving = {80}
+    failing, working = FakeCoordinator(answers=False), FakeCoordinator(answers=True)
+    older = _entry(hass, coordinators=[failing])
+    entry = _entry(hass, coordinators=[working], serial=1)
+    await _raise_card(hass, monkeypatch, entry)
+    async_record_host_auth_refusal(ADDRESS, older.entry_id)
+    _port(monkeypatch, True)
+
+    result = await _flow(hass).async_step_confirm({})
+
+    assert result["type"] == "create_entry"
+    assert working.refreshes == 1
+
+
+async def test_a_dead_channel_does_not_hide_the_recorders_others(
+    hass, monkeypatch, web_server
+):
+    """An unmerged recorder whose first camera is unplugged."""
+    web_server.serving = {80}
+    gone, also_gone = FakeCoordinator(answers=False), FakeCoordinator(answers=False)
+    working, last = FakeCoordinator(answers=True), FakeCoordinator(answers=True)
+    for number, channel in enumerate([gone, also_gone, working, last]):
+        entry = _entry(hass, coordinators=[channel], serial=number)
+    await _raise_card(hass, monkeypatch, entry)
+    _port(monkeypatch, True)
+
+    result = await _flow(hass).async_step_confirm({})
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert result["type"] == "create_entry"
+    assert [c.refreshes for c in (gone, also_gone, working, last)] == [1, 1, 1, 1]
+    assert web_server.asked == [(ADDRESS, 80, False, CHECK_AGAIN_CONNECT_SECONDS)]
+
+
+async def test_a_dead_first_channel_does_not_hide_a_merged_recorder(
+    hass, monkeypatch, web_server
+):
+    """The same recorder as one entry: its channels are asked in turn."""
+    web_server.serving = {80}
+    gone, working = FakeCoordinator(answers=False), FakeCoordinator(answers=True)
+    last = FakeCoordinator(answers=True)
+    entry = _entry(hass, coordinators=[gone, working, last])
+    await _raise_card(hass, monkeypatch, entry)
+    _port(monkeypatch, True)
+
+    result = await _flow(hass).async_step_confirm({})
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert result["type"] == "create_entry"
+    assert [c.refreshes for c in (gone, working, last)] == [1, 1, 1]
+
+
+async def test_a_wedged_merged_recorder_is_polled_once(hass, monkeypatch, web_server):
+    channels = [FakeCoordinator(answers=False) for _ in range(4)]
+    entry = _entry(hass, coordinators=channels)
+    await _raise_card(hass, monkeypatch, entry)
+    _port(monkeypatch, True)
+
+    result = await _flow(hass).async_step_confirm({})
+
+    assert result["errors"] == {"base": "still_unreachable"}
+    assert sum(channel.refreshes for channel in channels) == 1
+    assert len(web_server.asked) == 1
+
+
+async def test_a_merged_recorder_that_refuses_the_login_is_polled_once(
+    hass, monkeypatch, web_server
+):
+    web_server.serving = {80}
+    channels = [FakeCoordinator(answers=False) for _ in range(4)]
+    entry = _entry(hass, coordinators=channels)
+    for channel in channels:
+        channel.refused_for = entry
+    await _raise_card(hass, monkeypatch, entry)
+    _port(monkeypatch, True)
+
+    await _flow(hass).async_step_confirm({})
+
+    assert sum(channel.refreshes for channel in channels) == 1
+
+
+@pytest.mark.parametrize("port,extra", [("443", {}), ("8443", {"use_https": True})])
+async def test_an_https_port_is_asked_over_https(
+    hass, monkeypatch, web_server, port, extra
+):
+    entry = _entry(
+        hass, port=port, coordinators=[FakeCoordinator(answers=False)], **extra
+    )
+    await _raise_card(hass, monkeypatch, entry)
+    _port(monkeypatch, True)
+
+    await _flow(hass).async_step_confirm({})
+
+    assert web_server.asked == [(ADDRESS, int(port), True, CHECK_AGAIN_CONNECT_SECONDS)]
 
 
 async def test_a_waiting_entry_is_tried_when_the_running_one_fails(hass, monkeypatch):
