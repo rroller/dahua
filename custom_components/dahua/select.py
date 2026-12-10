@@ -1076,7 +1076,10 @@ class DahuaLightingSchemeSelect(DahuaBaseEntity, SelectEntity):
                     "known": ", ".join(self._modes),
                 },
             )
-        await self._coordinator.client.async_set_channel_scoped_lighting_scheme(
-            self._coordinator.get_channel(), mode
-        )
+        # Not in the middle of a press of the white light, which saves this mode
+        # to put back later and then writes its own.
+        async with self._coordinator.illuminator_lock():
+            await self._coordinator.client.async_set_channel_scoped_lighting_scheme(
+                self._coordinator.get_channel(), mode
+            )
         await self._coordinator.async_request_refresh()

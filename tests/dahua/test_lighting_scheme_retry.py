@@ -198,16 +198,20 @@ def test_turning_the_light_on_actually_performs_the_check():
         for n in tree.body
         if isinstance(n, ast.ClassDef) and n.name == "DahuaIlluminator"
     )
-    turn_on = next(
-        n
-        for n in cls.body
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == "async_turn_on"
-    )
 
-    called = {
-        ast.unparse(node.func)
-        for node in ast.walk(turn_on)
-        if isinstance(node, ast.Call)
-    }
+    def calls(name):
+        method = next(
+            n
+            for n in cls.body
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == name
+        )
+        return {
+            ast.unparse(node.func)
+            for node in ast.walk(method)
+            if isinstance(node, ast.Call)
+        }
 
+    # Both steps of the command path: the press waits its turn, then does it.
+    assert "self._async_override" in calls("async_turn_on")
+    called = calls("_async_override")
     assert "self._warn_if_the_scheme_blocks_it" in called, sorted(called)

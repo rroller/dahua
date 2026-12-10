@@ -1179,7 +1179,7 @@ Custom Title Overlay | Shows or hides the custom text overlay (group 1, which `s
 Light |  Description |
 :------------ | :------------ |
 Infrared | Turns on/off the infrared light. Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state. On a camera whose Profile Management is set to Day/Night, the camera does not say which profile it is on, so a change is written to both the Day and Night profiles, and the Night one is shown.
-Illuminator | If the camera has one, turns on/off the illuminator light (white light). Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state.
+Illuminator | If the camera has one, turns on/off the illuminator light (white light). Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state. On a camera whose Profile Management is set to Day/Night, the camera does not say which profile it is on, so the light is switched in both the Day and Night profiles, and each gets its own earlier setting back when it is turned off.
 Security | If the camera has one, turns on/off the security light (red/blue flashing light). This light stays on for 10 to 15 seconds before the camera auto turns it off.
 
 ## Binary Sensors

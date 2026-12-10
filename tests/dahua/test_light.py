@@ -1,5 +1,7 @@
 """light.py had no tests at all, and day/night handling has regressed before."""
 
+import asyncio
+
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -320,6 +322,17 @@ class _Coordinator:
 
     def get_illuminator_brightness(self):
         return self.illuminator_brightness
+
+    def illuminator_lock(self, channel=None):
+        """One for the double: each of these drives a single channel."""
+        if not hasattr(self, "_illuminator_lock"):
+            self._illuminator_lock = asyncio.Lock()
+        return self._illuminator_lock
+
+    def get_illuminator_other_row(self):
+        """None: these cameras do not switch profiles by themselves. The ones
+        that do are in test_the_white_light_on_a_day_night_camera.py."""
+        return None
 
     def get_illuminator_index(self):
         return self.illuminator_index

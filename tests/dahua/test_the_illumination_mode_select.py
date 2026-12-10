@@ -10,6 +10,7 @@ numbers in the capability fixtures below are that device's, including the two
 shapes a channel without the hardware answers with.
 """
 
+import asyncio
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
@@ -56,6 +57,12 @@ class _Coordinator:
 
     def get_lighting_schemes(self):
         return self._schemes
+
+    def illuminator_lock(self, channel=None):
+        """One for the double: each of these drives a single channel."""
+        if not hasattr(self, "_illuminator_lock"):
+            self._illuminator_lock = asyncio.Lock()
+        return self._illuminator_lock
 
     def get_channel(self):
         return self._channel
@@ -218,3 +225,18 @@ async def test_a_refusal_from_the_device_reaches_the_user():
 
     assert raised.value.translation_key == "lighting_scheme_not_accepted"
     assert coordinator.refreshed == 0
+
+
+async def test_a_mode_chosen_during_a_press_of_the_white_light_waits_for_it():
+    """The press saves the mode it finds and then writes its own. A mode chosen
+    in between was overwritten, and turning the light off put back the old one."""
+    entity, coordinator = _select(schemes=["WhiteMode", "AIMode"])
+
+    async with coordinator.illuminator_lock():
+        choosing = asyncio.ensure_future(entity.async_select_option("smart_dual"))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert coordinator.client.calls == []
+
+    await choosing
+    assert len(coordinator.client.calls) == 1

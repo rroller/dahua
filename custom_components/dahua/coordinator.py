@@ -1445,6 +1445,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # not read VideoInMode, as `_profile_mode` is.
     _profile_switches_by_itself: bool = False
 
+    # One per channel, built on first use. See `illuminator_lock`.
+    _illuminator_locks: dict | None = None
+
     # Whether this device answered magicBox.getCPUUsage and getMemoryInfo at
     # setup. Both are RPC2 only with no CGI form, so a device with RPC2 off has
     # neither sensor -- which is why this is a probe rather than an assumption.
@@ -8419,6 +8422,46 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             self.get_profile_mode(),
             self.get_illuminator_index(),
         )
+
+    def illuminator_lock(self, channel: int | None = None) -> asyncio.Lock:
+        """Held by everything that changes this channel's white light.
+
+        Changing it takes several requests: two profiles on a camera that
+        switches between Day and Night by itself, and two tables for a press.
+        Two callers let in between each other's left Day off and Night on, with
+        both reported as done (review of #1281).
+
+        Here and not on the light, because the light is not the only caller. By
+        channel, because a coordinator can hold an entity on another: the
+        SDT4E425's second sensor.
+        """
+        if self._illuminator_locks is None:
+            self._illuminator_locks = {}
+        key = self._channel if channel is None else channel
+        return self._illuminator_locks.setdefault(key, asyncio.Lock())
+
+    def get_illuminator_other_row(self) -> tuple | None:
+        """(profile, index, bank) of a second row the white light has to reach.
+
+        None everywhere but on a camera that switches between Day and Night by
+        itself, where either may be live and it does not say which (#647). None
+        there too when the other profile serves no white light.
+        """
+        if not self._profile_switches_by_itself:
+            return None
+        profile = next(
+            other
+            for other in DAY_NIGHT_SWITCH_PROFILES
+            if other != str(self.get_profile_mode())
+        )
+        index = illuminator_light_index(self.data, self._channel, profile)
+        row = "table.Lighting_V2[{0}][{1}][{2}].".format(self._channel, profile, index)
+        if self.data.get(row + "Mode") is None:
+            return None
+        if self.data.get(row + "LightType") not in (None, WHITE_LIGHT):
+            return None
+        bank = illuminator_brightness_bank(self.data, self._channel, profile, index)
+        return profile, index, bank
 
     def is_illuminator_on(self) -> bool:
         """Return true if the illuminator light is on"""
