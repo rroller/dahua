@@ -618,6 +618,12 @@
         "cancel_call_refused": {
             "message": "El timbre rechazó la orden de cancelar la llamada: {reason}"
         },
+        "infrared_held_by_lighting_scheme": {
+            "message": "{device} está en Luz Dual Inteligente ({scheme}), donde la propia cámara decide la luz infrarroja. Guardaría {wanted} y la luz no cambiaría, así que no se envió nada. Cambia primero el modo de iluminación de la cámara a Infrarrojos, con el control Modo Iluminación o en los ajustes de la cámara."
+        },
+        "infrared_taken_by_lighting_scheme": {
+            "message": "{device} está ahora en Luz Dual Inteligente ({scheme}), donde la propia cámara decide la luz infrarroja, así que {wanted} no tuvo efecto. Cambia el modo de iluminación de la cámara a Infrarrojos, con el control Modo Iluminación o en los ajustes de la cámara, e inténtalo de nuevo."
+        },
         "infrared_write_already_refused": {
             "message": "{device} ya rechazó el cambio de iluminación infrarroja, así que Home Assistant no volverá a solicitarlo. El modo y el nivel se siguen leyendo y mostrando. Recarga la entrada de la integración para volver a intentarlo después de cambiar algún ajuste en el dispositivo."
         },

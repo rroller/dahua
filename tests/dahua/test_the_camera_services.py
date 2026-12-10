@@ -76,6 +76,10 @@ class _Coordinator:
         self.model = model
         self.profile_is_writable = profile_is_writable
         self.vto_client = vto_client
+        # What the poll holds. The infrared write reads this channel's
+        # illumination mode from it before sending anything (#1094); none
+        # here, which is a camera that reports no such table.
+        self.data = {}
 
     # The service follows the Day/Night write to whichever table took it,
     # so the double has to record that the way the real one does (#1194).
@@ -164,6 +168,12 @@ class _Coordinator:
         against the real coordinator in
         test_the_v1_lighting_table_can_be_a_decoy.py."""
         return self.refreshed
+
+    def lighting_scheme_is_current(self):
+        """Whether the modes held came from the last refresh. Always, here: the
+        read that fails is covered against the real coordinator in
+        test_smart_dual_light_holds_the_infrared.py."""
+        return True
 
     async def async_refresh(self):
         self.refreshed += 1

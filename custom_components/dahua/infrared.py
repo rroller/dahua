@@ -44,6 +44,168 @@ ACCEPTED_AND_IGNORED = "it accepted the write and the light did not move"
 # Kept as the v1 name so nothing that imported it has to change.
 CONTROL = refusals.INFRARED_V1
 
+# The illumination modes under which the camera decides the infrared emitter
+# itself and the `Lighting_V2` row is only a stored value. `AIMode` is what the
+# web interface calls Smart Dual Light. Measured by @kmich in #1094 on an
+# IPC-HDW2549TM-S-IL-0280B (2.880) and a DH-IPC-HDW3549H-AS-PV (3.140), in the
+# dark, judged on the sensor's gain and the picture's brightness:
+#
+#     LightingScheme=InfraredMode   Off -> Manual/100   gain 96 -> 30, luma 42 -> 106
+#     LightingScheme=AIMode         Off, Manual/20, Manual/100
+#                                   each 200 'OK', each read back as written,
+#                                   gain 38 and luma 102 throughout
+#
+# Only the mode that was measured. `WhiteMode` very probably holds the infrared
+# emitter off as well, and nobody has measured it, so it is not listed.
+SCHEMES_HOLDING_INFRARED = ("AIMode",)
+
+
+def scheme_holding_infrared(data, channel: int, profile) -> str | None:
+    """The illumination mode that has taken the infrared emitter, or None.
+
+    The infrared counterpart of `scheme_blocking_white_light`, with the
+    opposite default. That one treats every mode but `WhiteMode` as blocking;
+    this one names only what was measured, because an Infrared light that
+    stops working on a camera it drives today is worse than one that keeps a
+    fault it already has.
+
+    None when the table says nothing for this channel and profile, which is
+    every camera that predates it: absent is not holding.
+    """
+    mode = (data or {}).get(
+        "table.LightingScheme[{0}][{1}].LightingMode".format(channel, profile)
+    )
+    return mode if mode in SCHEMES_HOLDING_INFRARED else None
+
+
+def _scheme_is_known(data, channel: int, profile) -> bool:
+    """Whether `data` can say what this profile's illumination mode is.
+
+    True as well for a channel with no modes at all: nothing there can hold the
+    emitter. False where other profiles are reported and this one is not. The
+    client accepts a list that stops short, and the profile it left out is a
+    question that was not answered, not a mode that holds nothing (review of
+    #1274).
+    """
+    prefix = "table.LightingScheme[{0}][".format(channel)
+    if (data or {}).get("{0}{1}].LightingMode".format(prefix, profile)):
+        return True
+    return not any(
+        key.startswith(prefix) and key.endswith("].LightingMode")
+        for key in (data or {})
+    )
+
+
+async def _async_scheme_holding_infrared(coordinator) -> str | None:
+    """Whether the camera's illumination mode makes this write a dead letter.
+
+    Asked only of a channel with a `Lighting_V2` infrared row, and answered
+    from the scenes the poll already holds, so a press on any camera that
+    works today sends exactly the requests it always did. The profile is the
+    row's own, because that is the one about to be written.
+
+    **A refusal is never given on the poll's word alone.** The mode can be
+    changed in the camera's own web page, and the poll may be two minutes
+    old, so somebody who has just switched to Infrared and pressed again
+    would be told the camera is still in the mode they left. When the held
+    reading says the emitter is taken, the scenes are read once more and the
+    fresh answer decides. If that read fails, or leaves this profile out, the
+    held reading stands: it is the only evidence there is, and it says the
+    write would do nothing.
+
+    On a camera that switches between Day and Night by itself, the row asked
+    about is Night's, as it is for what the light shows (#1230).
+    """
+    row = coordinator.get_infrared_v2_row()
+    if row is None:
+        return None
+    channel = coordinator.get_channel()
+    profile = row[0]
+    held = scheme_holding_infrared(coordinator.data, channel, profile)
+    if held is None:
+        return None
+    try:
+        fresh = await coordinator.client.async_get_channel_lighting_scheme(channel)
+    except Exception:  # pylint: disable=broad-except
+        _LOGGER.debug(
+            "Could not read channel %s's illumination mode again; keeping the "
+            "polled %s",
+            channel,
+            held,
+            exc_info=True,
+        )
+        return held
+    if not (fresh or {}).get(
+        f"table.LightingScheme[{channel}][{profile}].LightingMode"
+    ):
+        return held
+    return scheme_holding_infrared(fresh, channel, profile)
+
+
+def _refreshed_scheme_holding_infrared(coordinator) -> str | None:
+    """The same question, asked of the poll that followed a write.
+
+    Costs no request: the refresh the check already makes reads the scenes.
+    Judged whether or not that reading is current; the caller asks that.
+    """
+    row = coordinator.get_infrared_v2_row()
+    if row is None:
+        return None
+    return scheme_holding_infrared(coordinator.data, coordinator.get_channel(), row[0])
+
+
+def _refreshed_scheme_is_known(coordinator) -> bool:
+    """Whether that poll said what mode the row's profile is in.
+
+    A poll can read the table and still leave the profile out, and then it is
+    no more evidence than one that could not read it.
+    """
+    row = coordinator.get_infrared_v2_row()
+    return row is None or _scheme_is_known(
+        coordinator.data, coordinator.get_channel(), row[0]
+    )
+
+
+async def _async_scheme_behind_a_refusal(coordinator) -> tuple[bool, str | None]:
+    """Whether the illumination mode is known now, and the one holding the emitter.
+
+    Asked when a path has just been refused outright, before that is remembered.
+    The refusal may be the mode's and not the path's, the refresh that would
+    otherwise say so has not run, and a path remembered as refused stays so
+    until reload (review of #1274).
+
+    One read, on a refusal only. A channel that reports no mode is not asked:
+    nothing there can hold the emitter, and its refusals are learnt as they
+    always were.
+
+    Asked of every profile the write addresses. On a camera that switches
+    between Day and Night by itself that is two, and either may be the one
+    that was refused. An answer that leaves one out is not an answer.
+    """
+    row = coordinator.get_infrared_v2_row()
+    if row is None:
+        return True, None
+    channel = coordinator.get_channel()
+    prefix = "table.LightingScheme[{0}][".format(channel)
+    if not any(key.startswith(prefix) for key in coordinator.data or {}):
+        return True, None
+    try:
+        fresh = await coordinator.client.async_get_channel_lighting_scheme(channel)
+    except Exception:  # pylint: disable=broad-except
+        _LOGGER.debug(
+            "Could not read channel %s's illumination mode after a refused write",
+            channel,
+            exc_info=True,
+        )
+        return False, None
+    profiles = [row[0]]
+    profiles += [other[0] for other in coordinator.get_infrared_other_v2_rows()]
+    holding = [scheme_holding_infrared(fresh, channel, profile) for profile in profiles]
+    known = all(
+        fresh.get(prefix + "{0}].LightingMode".format(profile)) for profile in profiles
+    )
+    return known, next((scheme for scheme in holding if scheme), None)
+
 
 def infrared_transports(coordinator) -> list:
     """The write paths available for this channel, in the order to try them.
@@ -204,9 +366,42 @@ async def async_write_infrared_mode(
     store the value and leave the light alone, and a path that does that is
     remembered and stepped over exactly as an outright refusal is. The last
     remaining path is exempt: see the comment on that branch.
+
+    A third way has no check that can catch it afterwards, so it is asked
+    about first: under Smart Dual Light the write is stored, reads back as
+    written, and the camera goes on deciding the emitter itself (#1094). See
+    `SCHEMES_HOLDING_INFRARED`.
+
+    It is asked again after each write, of the refresh that checks it. The
+    first answer comes from the last poll, and a camera put into Smart Dual
+    Light since then passes it. Where the refresh could not read the mode,
+    the write is judged on its readback alone, as on a camera that reports no
+    mode at all, but nothing is learnt against a path. And it is asked when a
+    write is refused outright, which never reaches that refresh.
     """
     device = coordinator.get_device_name()
     channel = coordinator.get_channel()
+
+    if mode != "Auto":
+        # `Manual` and `Off` are the two that were measured to do nothing.
+        # `Auto` hands the emitter to the camera, which under this mode already
+        # has it, so that write claims nothing false and is left alone.
+        holding = await _async_scheme_holding_infrared(coordinator)
+        if holding is not None:
+            # Nothing is sent, and nothing is learnt about either path: the
+            # tables are fine and would drive the emitter under another mode,
+            # so a refusal recorded here would outlive its cause. Without this
+            # the v1 write is found ignored and condemned, the v2 write reads
+            # back as asked, and the press is reported as a success.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="infrared_held_by_lighting_scheme",
+                translation_placeholders={
+                    "device": device,
+                    "wanted": mode,
+                    "scheme": holding,
+                },
+            )
 
     untried = [
         path
@@ -245,14 +440,26 @@ async def async_write_infrared_mode(
         except WRITE_FAILED as err:
             last = err
             if refusals.refusal_is_outright(err):
-                # Learnt, and the next path is tried in the same press rather
-                # than making the user click again to discover the fallback.
-                refusals.remember(
-                    coordinator,
-                    path,
-                    dahua_utils.describe_write_refusal(err),
-                    instead=instead,
-                )
+                known, holding = await _async_scheme_behind_a_refusal(coordinator)
+                if mode != "Auto" and holding is not None:
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="infrared_taken_by_lighting_scheme",
+                        translation_placeholders={
+                            "device": device,
+                            "wanted": mode,
+                            "scheme": holding,
+                        },
+                    ) from err
+                if known and holding is None:
+                    # Learnt, and the next path is tried in the same press rather
+                    # than making the user click again to discover the fallback.
+                    refusals.remember(
+                        coordinator,
+                        path,
+                        dahua_utils.describe_write_refusal(err),
+                        instead=instead,
+                    )
                 continue
             # Not a refusal -- a timeout or a dropped connection says nothing
             # about whether this path works, so do not burn the fallback on it.
@@ -278,6 +485,28 @@ async def async_write_infrared_mode(
             missing = reported is None
         else:
             reported = coordinator.get_infrared_mode()
+
+        # Before the readback is believed in either direction. Under Smart Dual
+        # Light a match does not mean the light moved, and a mismatch does not
+        # mean this path is broken. Only a current reading may refuse: an old
+        # `AIMode` would otherwise be held against somebody who has just left it.
+        scheme_is_current = (
+            coordinator.lighting_scheme_is_current()
+            and _refreshed_scheme_is_known(coordinator)
+        )
+        holding = _refreshed_scheme_holding_infrared(coordinator)
+        if mode != "Auto" and scheme_is_current and holding is not None:
+            # Its own message, because the first one says nothing was sent.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="infrared_taken_by_lighting_scheme",
+                translation_placeholders={
+                    "device": device,
+                    "wanted": mode,
+                    "scheme": holding,
+                },
+            )
+
         if not missing and (not reported or reported == mode):
             # Empty means no Lighting row for this channel at all, so there is
             # nothing to compare against, and raising would put an error on
@@ -339,7 +568,11 @@ async def async_write_infrared_mode(
             reported,
             instead,
         )
-        refusals.remember(coordinator, path, ACCEPTED_AND_IGNORED, instead=instead)
+        if scheme_is_current and holding is None:
+            # Not while the camera has the emitter, which `Auto` can reach, nor
+            # when the mode could not be read: the path may work under another
+            # mode, and this would outlast the one it was tried under.
+            refusals.remember(coordinator, path, ACCEPTED_AND_IGNORED, instead=instead)
     else:
         raise HomeAssistantError(
             translation_domain=DOMAIN,

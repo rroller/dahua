@@ -139,6 +139,7 @@ from .host import (
     stream_lifetime,
 )
 from .illuminator_restore import IlluminatorRestoreStore, ChannelLightingSnapshotStore
+from .infrared import scheme_holding_infrared
 from .ivs import ivs_discovery_diagnostics, ivs_rule_index, ivs_rules_for_channel
 from .model_profiles import is_sdt4e425
 from .vto import DahuaVTOClient
@@ -1439,6 +1440,13 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # On the class as well as in __init__ because a great many tests build a
     # coordinator with object.__new__ and set only what they are about.
     _lighting_v2_samples: int = 0
+
+    # Whether the illumination modes in `data` were carried over from an earlier
+    # poll because this one could not read them. A flag rather than a count,
+    # because a camera can also have them read by the whole-table fetch, which
+    # never carries anything: False is the right answer there without it having
+    # to take part.
+    _lighting_scheme_carried: bool = False
 
     # Whether this channel moves between its Day and Night profiles by itself,
     # so that `_profile_mode` cannot be believed. Kept across a poll that could
@@ -7614,8 +7622,11 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_fetch_channel_lighting_scheme(self) -> dict:
         """Keep only this channel's previous scene modes if its read fails."""
         try:
-            return await self.client.async_get_channel_lighting_scheme(self._channel)
+            scenes = await self.client.async_get_channel_lighting_scheme(self._channel)
+            self._lighting_scheme_carried = False
+            return scenes
         except Exception:
+            self._lighting_scheme_carried = True
             _LOGGER.debug("Could not read channel illumination modes", exc_info=True)
             prefix = "table.LightingScheme[%d][" % self._channel
             return {
@@ -8266,8 +8277,22 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         )
 
     def is_infrared_light_on(self) -> bool:
-        """returns true if the infrared light is on"""
-        return self.get_infrared_mode() == "Manual"
+        """Whether the infrared light is held on by its own row.
+
+        `Manual`, and not while the camera's illumination mode has taken the
+        emitter. Under Smart Dual Light the row stores `Manual` and the camera
+        goes on deciding the emitter itself (#1094), so reporting on there is
+        the claim `is_illuminator_on` already refuses to make for the white
+        light. Judged on the scenes the poll holds, for the profile of the row
+        the mode is read from; a channel that reports no scenes is judged on
+        the mode alone, as it always was.
+        """
+        if self.get_infrared_mode() != "Manual":
+            return False
+        row = self.get_infrared_v2_row()
+        if row is None:
+            return True
+        return scheme_holding_infrared(self.data, self._channel, row[0]) is None
 
     def get_infrared_bank(self) -> str:
         """The brightness bank this channel's infrared emitter uses."""
@@ -8287,6 +8312,16 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         can fail the overall refresh after the lighting branch has succeeded.
         """
         return self._lighting_v2_samples
+
+    def lighting_scheme_is_current(self) -> bool:
+        """Whether the illumination modes held came from the last refresh.
+
+        Not when that refresh failed, which leaves `data` as it was, nor when
+        its read of the modes failed and the previous ones were carried over.
+        An infrared write judges itself on them, and a mode from before the
+        write says nothing about whether the camera acted on it.
+        """
+        return self.last_update_success and not self._lighting_scheme_carried
 
     def get_infrared_v2_row(self):
         """(profile, index, bank) for infrared in Lighting_V2, or None.
