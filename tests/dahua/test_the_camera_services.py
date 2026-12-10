@@ -22,6 +22,8 @@ every recorded name is checked against `DahuaClient` as it is recorded. An inven
 method name has reached CI here before.
 """
 
+import asyncio
+
 from types import SimpleNamespace
 
 import pytest
@@ -130,6 +132,12 @@ class _Coordinator:
 
     def get_profile_mode(self):
         return "1"
+
+    def illuminator_lock(self, channel=None):
+        """One for the double: each of these drives a single channel."""
+        if not hasattr(self, "_illuminator_lock"):
+            self._illuminator_lock = asyncio.Lock()
+        return self._illuminator_lock
 
     def get_illuminator_other_row(self):
         """None: these cameras do not switch profiles by themselves. The ones

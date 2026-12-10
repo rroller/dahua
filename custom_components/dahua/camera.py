@@ -1229,33 +1229,37 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         And the same two rows on a camera that switches between Day and Night by
         itself: Auto handed back to Day alone leaves the light on at night.
         Each keeps its own level there unless one was asked for.
+
+        Every row in one turn, shared with the light entity: two of these calls
+        overlapping left Day off and Night on, and both said they had worked.
         """
         channel = self._logical_channel
         coordinator = self._coordinator
-        rows = [
-            (
-                coordinator.get_profile_mode(),
-                coordinator.get_illuminator_index(),
-                coordinator.get_illuminator_bank(),
-            )
-        ]
-        # The coordinator's rows are its own channel's, and the SDT4E425's
-        # second sensor is an entity on another.
-        if channel == coordinator.get_channel():
-            other = coordinator.get_illuminator_other_row()
-            if other is not None:
-                rows.append(other)
-        for profile, index, bank in rows:
-            level = 100 if brightness is None else brightness
-            if brightness is None and len(rows) > 1:
-                held = coordinator.data.get(
-                    f"table.Lighting_V2[{channel}][{profile}][{index}]"
-                    f".{bank}[0].Light"
+        async with coordinator.illuminator_lock(channel):
+            rows = [
+                (
+                    coordinator.get_profile_mode(),
+                    coordinator.get_illuminator_index(),
+                    coordinator.get_illuminator_bank(),
                 )
-                level = held if held not in (None, "") else level
-            await coordinator.client.async_set_lighting_v2_mode(
-                channel, mode, level, profile, index, bank
-            )
+            ]
+            # The coordinator's rows are its own channel's, and the SDT4E425's
+            # second sensor is an entity on another.
+            if channel == coordinator.get_channel():
+                other = coordinator.get_illuminator_other_row()
+                if other is not None:
+                    rows.append(other)
+            for profile, index, bank in rows:
+                level = 100 if brightness is None else brightness
+                if brightness is None and len(rows) > 1:
+                    held = coordinator.data.get(
+                        f"table.Lighting_V2[{channel}][{profile}][{index}]"
+                        f".{bank}[0].Light"
+                    )
+                    level = held if held not in (None, "") else level
+                await coordinator.client.async_set_lighting_v2_mode(
+                    channel, mode, level, profile, index, bank
+                )
         await self._coordinator.async_refresh()
 
     async def async_ptz_move(self, direction: str, speed: int, duration: float):

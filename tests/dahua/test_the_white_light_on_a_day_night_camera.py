@@ -685,3 +685,95 @@ async def test_the_service_on_a_second_sensor_keeps_to_its_own_row():
     await entity.async_set_illuminator_mode(mode="Auto")
 
     assert sent == [(1, "Auto", 100, DAY)]
+
+
+# --- the service at the same time as anything else ----------------------------------
+#
+# Found by @rroller in review: two calls overlapping left Day Off and Night On,
+# and both returned as if they had worked.
+
+
+def _service(coordinator, channel=0):
+    entity = _camera(coordinator)
+    entity._logical_channel = channel
+    return entity
+
+
+async def test_two_service_calls_do_not_split_the_profiles():
+    camera = _Camera()
+    entity = _service(_coordinator(camera))
+
+    await asyncio.gather(
+        entity.async_set_illuminator_mode(mode="On", brightness=50),
+        entity.async_set_illuminator_mode(mode="Off", brightness=50),
+    )
+
+    assert camera.row == {DAY: ("Off", 50), NIGHT: ("Off", 50)}
+    assert [(profile, mode) for _, profile, mode, _ in camera.writes] == [
+        (DAY, "On"),
+        (NIGHT, "On"),
+        (DAY, "Off"),
+        (NIGHT, "Off"),
+    ]
+
+
+@pytest.mark.parametrize("first", ["press", "service"])
+async def test_the_service_and_the_light_take_turns(first):
+    """The light entity and the service are two objects on one channel."""
+    camera = _Camera()
+    light = _entity(camera)
+    entity = _service(light._coordinator)
+    tasks = [
+        light.async_turn_on(brightness=64),
+        entity.async_set_illuminator_mode(mode="Auto", brightness=40),
+    ]
+
+    await asyncio.gather(*(tasks if first == "press" else reversed(tasks)))
+
+    last = ("Auto", 40) if first == "press" else ("Manual", 25)
+    assert camera.row == {DAY: last, NIGHT: last}
+
+
+async def test_a_failed_service_call_does_not_hold_the_next_one_up():
+    camera = _Camera()
+    entity = _service(_coordinator(camera))
+
+    def fail():
+        raise TimeoutError
+
+    camera.before_write = fail
+    with pytest.raises(TimeoutError):
+        await entity.async_set_illuminator_mode(mode="On")
+
+    camera.before_write = lambda: None
+    await asyncio.wait_for(entity.async_set_illuminator_mode(mode="Off"), 1)
+    assert camera.row[DAY][0] == camera.row[NIGHT][0] == "Off"
+
+
+def test_each_channel_has_its_own_turn():
+    """The second sensor's light is another light, and need not wait."""
+    coordinator = _coordinator(_Camera())
+
+    assert coordinator.illuminator_lock() is coordinator.illuminator_lock(0)
+    assert coordinator.illuminator_lock(1) is not coordinator.illuminator_lock(0)
+    assert _coordinator(_Camera()).illuminator_lock() is not (
+        coordinator.illuminator_lock()
+    ), "nor shared between devices"
+
+
+async def test_the_second_sensors_service_does_not_wait_for_the_first():
+    camera = _Camera()
+    sent = []
+
+    async def write(channel, *_rest):
+        sent.append(channel)
+
+    camera.async_set_lighting_v2_mode = write
+    coordinator = _coordinator(camera)
+
+    async with coordinator.illuminator_lock(0):
+        await asyncio.wait_for(
+            _service(coordinator, channel=1).async_set_illuminator_mode(mode="Auto"), 1
+        )
+
+    assert sent == [1]

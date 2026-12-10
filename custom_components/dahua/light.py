@@ -258,9 +258,6 @@ class DahuaIlluminator(DahuaBaseEntity, LightEntity):
     # for somebody else's change, and the next OFF has to finish it.
     _restore_unfinished = False
 
-    # Built on first use, as an entity here can exist without its __init__.
-    _turn_lock = None
-
     def __init__(self, coordinator: DahuaDataUpdateCoordinator, entry):
         super().__init__(coordinator, entry)
         self._coordinator = coordinator
@@ -525,10 +522,11 @@ class DahuaIlluminator(DahuaBaseEntity, LightEntity):
         task of its own. Let in between the requests of a press, those restored
         one row and dropped the saved state of both, leaving a light on that
         this entity showed as off.
+
+        The channel's own lock, because `dahua.set_illuminator_mode` writes the
+        same rows and is not this entity.
         """
-        if self._turn_lock is None:
-            self._turn_lock = asyncio.Lock()
-        return self._turn_lock
+        return self._coordinator.illuminator_lock()
 
     def _owned_rows(self) -> list:
         """(scheme_restore, light_restore) for every row HA has overridden."""
