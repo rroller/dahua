@@ -49,6 +49,7 @@ from .profile import (
     resolve_profile_management_table,
     resolve_profile_schedule_table,
     resolve_video_in_mode_table_owner,
+    video_in_mode_row_depth,
 )
 from .rpc2 import RPC2_LOGIN_METHOD, DahuaRpc2Client, Rpc2MethodRefused
 
@@ -1730,6 +1731,18 @@ def _assign_rpc2_field(table, address: str, value) -> None:
     for step in steps[:-1]:
         node = node[step]
     node[steps[-1]] = value
+
+
+def _row_came_back_deeper(before, after, channel: int) -> bool:
+    """Whether a VideoInMode write left one channel's row deeper than it was.
+
+    That is what a write scoped to a channel does to a host-wide table (#1275).
+    Depth is compared rather than required to be zero, so a camera that really
+    reports its rows wrapped is not made to fail every write.
+    """
+    was = video_in_mode_row_depth(before, channel)
+    now = video_in_mode_row_depth(after, channel)
+    return was is not None and (now is None or now > was)
 
 
 def flatten_rpc2_config(
@@ -5828,7 +5841,7 @@ class DahuaClient:
                     )
                 # The resolver looks through wrappers, so the values alone
                 # cannot tell a write that nested the row from a good one.
-                if not isinstance(back[channel], dict):
+                if _row_came_back_deeper(table, back, channel):
                     raise RuntimeError(
                         "The camera returned VideoInMode nested after the write"
                     )
@@ -5873,7 +5886,7 @@ class DahuaClient:
                         f"VideoInMode accepted {option!r} but read back {got!r}"
                     )
                 # As for the Schedule write: right values, wrong shape (#1275).
-                if not isinstance(back[channel], dict):
+                if _row_came_back_deeper(table, back, channel):
                     raise ConnectionError(
                         "The camera returned VideoInMode nested after the write"
                     )

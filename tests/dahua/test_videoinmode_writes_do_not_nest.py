@@ -98,16 +98,40 @@ async def test_a_second_channel_is_written_without_disturbing_the_first():
     assert device.table == wanted
 
 
-@pytest.mark.parametrize("channel", [0, 1])
-async def test_a_camera_already_nested_is_put_right(channel):
-    """Both rows, whichever one is being changed: the write carries them all."""
-    device = _Device([[[_row()]], [_row()]])
+async def test_a_camera_already_nested_is_put_right_for_the_changed_row_only():
+    """The row being written goes back flat; every other row exactly as read."""
+    device = _Device([[[_row()]], [[_row()]]])
 
-    await _client(device).async_set_profile_management(channel, "full_time_day")
+    await _client(device).async_set_profile_management(0, "full_time_day")
 
-    wanted = [_row(), _row()]
-    wanted[channel]["Config"] = [0]
-    assert device.table == wanted
+    assert device.table == [_row(config=(0,)), [[_row()]]]
+
+
+async def test_a_write_to_another_channel_leaves_a_nested_row_as_it_was():
+    device = _Device([[[_row()]], _row()])
+
+    await _client(device).async_set_profile_management(1, "full_time_day")
+
+    assert device.table == [[[_row()]], _row(config=(0,))]
+
+
+class _WrappedDevice(_Device):
+    """Reports every row inside one list, whatever was written."""
+
+    async def request(self, method, params=None, **kwargs):
+        response = await super().request(method, params, **kwargs)
+        if method == "configManager.setConfig":
+            self.table = [[row] for row in params["table"]]
+        return response
+
+
+async def test_a_camera_that_reports_its_rows_wrapped_is_not_failed():
+    device = _WrappedDevice([[_row()]])
+
+    assert (
+        await _client(device).async_set_profile_management(0, "full_time_day")
+        == "full_time_day"
+    )
 
 
 class _NestingDevice(_Device):

@@ -299,19 +299,28 @@ def resolve_profile_management_mode(
     return PROFILE_MANAGEMENT_OPTION_BY_VALUES.get(values)
 
 
-def _video_in_mode_table_unwrapped(table: Sequence[Any]) -> list[Any]:
-    """Copy a host-wide VideoInMode table with each channel's row unwrapped.
+def video_in_mode_row_depth(table: Sequence[Any], channel: int) -> int | None:
+    """How many singleton lists one channel's row sits inside, None if unknown."""
+    resolved = resolve_video_in_mode_table_owner(table, channel)
+    return None if resolved is None else len(resolved[1]) - 1
 
-    A wrapped row is damage, not a layout. This integration used to send the
+
+def _video_in_mode_table_with_row_unwrapped(
+    table: Sequence[Any], channel: int
+) -> list[Any]:
+    """Copy a host-wide VideoInMode table, unwrapping only the one row changed.
+
+    A wrapped row is damage, not a layout: this integration used to send the
     host-wide table back as one channel's value, which filed the list inside
-    that channel and added a level on every write (#1275). Sending the rows
-    unwrapped puts a camera still in that state right. Anything that does not
-    lead to one row through singleton lists is left exactly as it was read.
+    that channel and added a level on every write (#1275). The row being
+    rewritten is sent flat, so a camera in that state is put right by it. Every
+    other channel goes back exactly as it was read, so a write to one channel
+    cannot change another's.
     """
-    result = []
-    for channel, value in enumerate(table):
-        resolved = resolve_video_in_mode_table_owner(table, channel)
-        result.append(deepcopy(value if resolved is None else resolved[0]))
+    result = deepcopy(list(table))
+    resolved = resolve_video_in_mode_table_owner(table, channel)
+    if resolved is not None:
+        result[channel] = deepcopy(resolved[0])
     return result
 
 
@@ -320,7 +329,7 @@ def profile_management_table_with_option(
 ) -> list[Any]:
     """Copy a VideoInMode table and change only one channel's Config and Mode.
 
-    Rows come back unwrapped, see `_video_in_mode_table_unwrapped`.
+    The changed row comes back unwrapped, the others as read.
     """
     wanted = PROFILE_MANAGEMENT_VALUES_BY_OPTION.get(option)
     if wanted is None:
@@ -333,7 +342,7 @@ def profile_management_table_with_option(
         raise ConnectionError(
             f"VideoInMode channel {channel} is not an unambiguous configuration row"
         )
-    result = _video_in_mode_table_unwrapped(table)
+    result = _video_in_mode_table_with_row_unwrapped(table, channel)
     target = result[channel]
     mode, config = wanted
     target["Mode"] = mode
@@ -513,7 +522,7 @@ def profile_schedule_table_with_times(
 ) -> list[Any]:
     """Copy VideoInMode and replace only one channel's Schedule endpoints.
 
-    Rows come back unwrapped, see `_video_in_mode_table_unwrapped`.
+    The changed row comes back unwrapped, the others as read.
     """
     for value_name, schedule_time in (
         ("day_start", day_start),
@@ -536,7 +545,7 @@ def profile_schedule_table_with_times(
     (row_index, section_index), _schedule_times = resolved_interval
     original_interval = dict(channel_intervals)[(row_index, section_index)]
     match = _PROFILE_SCHEDULE_INTERVAL.fullmatch(original_interval.strip())
-    updated_table = _video_in_mode_table_unwrapped(table)
+    updated_table = _video_in_mode_table_with_row_unwrapped(table, channel)
     updated_table[channel]["TimeSection"][row_index][
         section_index
     ] = f"{match.group('prefix')} {day_start:%H:%M:%S}-{night_start:%H:%M:%S}"
