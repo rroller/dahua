@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 
 import voluptuous as vol
 from homeassistant.components.repairs import ConfirmRepairFlow, RepairsFlow
@@ -11,7 +12,13 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 
-from .const import CONF_PORT, CONF_USE_HTTPS, DOMAIN
+from .const import (
+    CONF_PASSWORD,
+    CONF_PORT,
+    CONF_USE_HTTPS,
+    CONF_USERNAME,
+    DOMAIN,
+)
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -29,6 +36,8 @@ async def async_create_fix_flow(
     """Return the flow that fixes this issue."""
     if issue_id.startswith("http_dead_https_available_"):
         return SwitchToHttpsRepairFlow(data or {})
+    if issue_id.startswith("unreachable_"):
+        return CheckAgainRepairFlow(data or {})
     if issue_id.startswith("siblings_remain_"):
         return RemoveSiblingsRepairFlow(data or {})
     if issue_id.startswith("leftover_rows_"):
@@ -82,6 +91,227 @@ class SwitchToHttpsRepairFlow(RepairsFlow):
                 "port": str(entries[0].data.get(CONF_PORT, "80")),
             },
         )
+
+
+# How long "check now" waits for the device's port before saying it is still
+# down. Short, because somebody is watching a spinner, and a device that takes
+# longer than this to accept a connection is not one a poll would reach either.
+CHECK_AGAIN_CONNECT_SECONDS = 5.0
+
+
+def _entry_port(entry) -> int:
+    return int(entry.data.get(CONF_PORT) or 80)
+
+
+def _entry_login(entry) -> tuple:
+    """The account an entry signs in with, and the port it does it on."""
+    return (
+        _entry_port(entry),
+        entry.data.get(CONF_USERNAME),
+        entry.data.get(CONF_PASSWORD),
+    )
+
+
+def _times_refused(entry, address: str) -> int:
+    """How often this entry's login has been refused since anything answered."""
+    from . import _HOST_FAILURES
+
+    by_source = _HOST_FAILURES.get(address, {}).get("auth_refusals_by_source") or {}
+    return by_source.get(entry.entry_id, 0)
+
+
+async def _async_bring_back(hass: HomeAssistant, entries: list, channels: list) -> None:
+    """Bring back what is left at an address once one entry there has answered.
+
+    `channels` are the other channels of the entry that answered. Each was
+    backed off on its own failures and only its own success restores its
+    interval, so without this a recorder's other channels stay unavailable
+    until their next backed-off poll, up to POLL_BACKOFF_CAP away. `entries`
+    are the others on an open port that have not just failed: their channels
+    are refreshed, and one still waiting to be set up is set up now. One at a
+    time for the reason RELOAD_STAGGER_SECONDS exists.
+    """
+    from . import entry_coordinators
+
+    for coordinator in channels:
+        await asyncio.sleep(RELOAD_STAGGER_SECONDS)
+        await coordinator.async_refresh()
+    for entry in entries:
+        if entry.state is ConfigEntryState.SETUP_RETRY:
+            await asyncio.sleep(RELOAD_STAGGER_SECONDS)
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+            continue
+        for coordinator in entry_coordinators(entry).values():
+            await asyncio.sleep(RELOAD_STAGGER_SECONDS)
+            await coordinator.async_refresh()
+
+
+class CheckAgainRepairFlow(RepairsFlow):
+    """Ask an unreachable device again now, not at the next backed-off poll.
+
+    The unreachable card clears itself on the first poll the device answers.
+    But a host that keeps failing is polled less and less often, up to
+    POLL_BACKOFF_CAP apart, so a device that is back after a power cut can sit
+    behind its card, unavailable, for a quarter of an hour.
+
+    The button costs a dead device nothing. It opens one TCP connection to each
+    port its entries use first, and only when that is accepted does it run a real
+    poll: so a device that is still off is not sent a login, and a wedged one
+    that accepts connections and serves nothing is judged by the poll, not by
+    the socket. Nothing is cleared here on hope. The card goes only when a
+    poll, or a setup, succeeded.
+    """
+
+    def __init__(self, data: dict) -> None:
+        self._address = data.get("address")
+
+    async def async_step_init(self, user_input: dict | None = None):
+        return await self.async_step_confirm()
+
+    async def async_step_confirm(self, user_input: dict | None = None):
+        # Imported here rather than at module scope to avoid a circular import.
+        from . import _HOST_FAILURES, _entries_for_address
+        from .host import ISSUE_UNREACHABLE, normalize_address
+
+        entries = _entries_for_address(self.hass, self._address)
+        if not entries:
+            ir.async_delete_issue(
+                self.hass, DOMAIN, ISSUE_UNREACHABLE.format(self._address)
+            )
+            return self.async_abort(
+                reason="not_configured",
+                description_placeholders={"address": str(self._address)},
+            )
+
+        errors = {}
+        if user_input is not None:
+            if await self._async_device_answers(entries):
+                return self.async_create_entry(data={})
+            errors["base"] = "still_unreachable"
+
+        # Worked out when the form is shown rather than read from the issue,
+        # whose number was frozen when the card was raised.
+        state = _HOST_FAILURES.get(normalize_address(self._address)) or {}
+        since = state.get("since", time.time())
+        return self.async_show_form(
+            step_id="confirm",
+            data_schema=vol.Schema({}),
+            errors=errors,
+            description_placeholders={
+                "address": str(self._address),
+                "entries": str(len(entries)),
+                "minutes": str(max(1, int((time.time() - since) / 60))),
+            },
+        )
+
+    async def _async_device_answers(self, entries: list) -> bool:
+        """Whether any entry here answers, bringing the rest back if one does.
+
+        Entries at one address need not share a port: two devices behind one
+        router are told apart by nothing else. So each is judged on its own
+        port, and one that is closed says nothing about the next.
+
+        Nor need they share an account or a channel, so an entry that fails is
+        not the device failing. After a failed poll the port is asked once, with
+        no login, whether anything is serving there. Where nothing is, the rest
+        of its entries are not polled: a recorder that was never merged has one
+        per channel, and each would keep somebody waiting on a spinner to hear
+        the same answer. Where something is, the next one is tried (review of
+        #1278).
+
+        Except with a login that was just refused. Dahua devices lock an address
+        out after a few of those, so the same account is not sent again for
+        every other entry that uses it.
+        """
+        from . import async_record_host_success
+        from .host import _async_probe_http, _async_probe_tcp, normalize_address
+
+        address = normalize_address(self._address)
+        ports = list(dict.fromkeys(_entry_port(entry) for entry in entries))
+        answers = await asyncio.gather(
+            *(
+                _async_probe_tcp(address, port, timeout=CHECK_AGAIN_CONNECT_SECONDS)
+                for port in ports
+            )
+        )
+        is_open = dict(zip(ports, answers, strict=True))
+        reachable = [entry for entry in entries if is_open[_entry_port(entry)]]
+        # A running entry first: a poll is cheaper than a setup.
+        reachable.sort(key=lambda entry: entry.state is ConfigEntryState.SETUP_RETRY)
+
+        serving = {}
+
+        async def is_serving(entry) -> bool:
+            port = _entry_port(entry)
+            if port not in serving:
+                serving[port] = await _async_probe_http(
+                    address,
+                    port,
+                    bool(entry.data.get(CONF_USE_HTTPS)) or port == 443,
+                    timeout=CHECK_AGAIN_CONNECT_SECONDS,
+                )
+            return serving[port]
+
+        refused = set()
+        failed = set()
+        for entry in reachable:
+            if (
+                serving.get(_entry_port(entry)) is False
+                or _entry_login(entry) in refused
+            ):
+                failed.add(entry.entry_id)
+                continue
+            refusals = _times_refused(entry, address)
+            channels = await self._async_entry_answers(entry, address, is_serving)
+            if channels is None:
+                failed.add(entry.entry_id)
+                if _times_refused(entry, address) > refusals:
+                    refused.add(_entry_login(entry))
+                else:
+                    await is_serving(entry)
+                continue
+            async_record_host_success(self.hass, address)
+            self.hass.async_create_background_task(
+                _async_bring_back(
+                    self.hass,
+                    [
+                        other
+                        for other in reachable
+                        if other is not entry and other.entry_id not in failed
+                    ],
+                    channels,
+                ),
+                f"dahua bring back {address} after check again",
+            )
+            return True
+        return False
+
+    async def _async_entry_answers(self, entry, address, is_serving) -> list | None:
+        """The channels of this entry still to refresh, or None if none answers.
+
+        One channel failing is not the entry failing either: a recorder answers
+        for the cameras it can reach. So the next is tried, unless the login was
+        refused, which is the same for all of them, or nothing is serving.
+        """
+        from . import entry_coordinators
+
+        if entry.state is ConfigEntryState.SETUP_RETRY:
+            # The device was down when setup ran, and Home Assistant is retrying
+            # that setup on its own timer, which also backs off.
+            await self.hass.config_entries.async_reload(entry.entry_id)
+            return [] if entry.state is ConfigEntryState.LOADED else None
+        refusals = _times_refused(entry, address)
+        waiting = list(entry_coordinators(entry).values())
+        while waiting:
+            channel = waiting.pop(0)
+            await channel.async_refresh()
+            if channel.last_update_success:
+                return waiting
+            if _times_refused(entry, address) > refusals:
+                return None
+            if waiting and not await is_serving(entry):
+                return None
+        return None
 
 
 class RemoveSiblingsRepairFlow(RepairsFlow):
