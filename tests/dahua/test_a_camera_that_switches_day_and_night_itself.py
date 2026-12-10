@@ -311,6 +311,73 @@ async def test_a_row_that_did_not_take_it_is_reported(stuck):
     assert not _v2_refused(coordinator)
 
 
+def _leaves_out(device, prefix):
+    """The device's replies lack these keys from its first write onwards."""
+    whole = device.async_get_lighting_v2
+
+    async def read():
+        reply = await whole()
+        if not device.v2_writes:
+            return reply
+        return {key: v for key, v in reply.items() if not key.startswith(prefix)}
+
+    device.async_get_lighting_v2 = read
+
+
+@pytest.mark.parametrize("row", [DAY, NIGHT], ids=["day", "night"])
+@pytest.mark.parametrize("what", ["", "Mode"], ids=["row gone", "mode gone"])
+@pytest.mark.parametrize("ignored", [True, False])
+async def test_a_row_left_out_of_the_reply_is_not_a_success(row, what, ignored):
+    """@rroller's reproduction in review of #1279: both writes acknowledged, the
+    Day one ignored, and Day missing from the reply that should have shown it."""
+    device = _IP8M(stuck={DAY: "0", NIGHT: "1"}[row] if ignored else None)
+    _leaves_out(device, row + what)
+    coordinator = _coordinator(device)
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Off", 100)
+
+    assert caught.value.translation_key == "infrared_write_unconfirmed"
+    assert caught.value.translation_placeholders == {
+        "device": "Driveway",
+        "wanted": "Off",
+    }
+    assert not _v2_refused(coordinator)
+
+
+@pytest.mark.parametrize("stuck,gone", [("0", NIGHT), ("1", DAY)])
+async def test_a_row_that_disagrees_is_said_before_one_that_is_missing(stuck, gone):
+    device = _IP8M(stuck=stuck)
+    _leaves_out(device, gone)
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(_coordinator(device), "Off", 100)
+
+    assert caught.value.translation_key == "infrared_write_ignored"
+    assert caught.value.translation_placeholders["reported"] == "Manual"
+
+
+async def test_a_read_that_failed_is_still_no_verdict():
+    """The old table is carried, so it says nothing about the write."""
+    device = _IP8M()
+    coordinator = _coordinator(device)
+    device.v2_read_raises = TimeoutError()
+
+    await async_write_infrared_mode(coordinator, "Off", 100)
+
+    assert not _v2_refused(coordinator)
+
+
+async def test_a_mode_missing_from_the_old_table_is_no_verdict_either():
+    """Nothing fresh arrived, so nothing was left out of a reply."""
+    device = _IP8M(day="Off")
+    del device.data[NIGHT + "Mode"]
+    coordinator = _coordinator(device)
+    device.v2_read_raises = TimeoutError()
+
+    await async_write_infrared_mode(coordinator, "Off", 100)
+
+
 async def test_night_already_right_does_not_hide_a_wrong_day_row():
     """The state @sdrapha's camera would be left in by one row alone."""
     device = _IP8M(day="Manual", night="Off")
