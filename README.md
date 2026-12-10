@@ -1178,7 +1178,7 @@ Custom Title Overlay | Shows or hides the custom text overlay (group 1, which `s
 ## Lights
 Light |  Description |
 :------------ | :------------ |
-Infrared | Turns on/off the infrared light. Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state.
+Infrared | Turns on/off the infrared light. Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state. On a camera whose Profile Management is set to Day/Night, the camera does not say which profile it is on, so a change is written to both the Day and Night profiles, and the Night one is shown.
 Illuminator | If the camera has one, turns on/off the illuminator light (white light). Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state.
 Security | If the camera has one, turns on/off the security light (red/blue flashing light). This light stays on for 10 to 15 seconds before the camera auto turns it off.
 
@@ -1201,7 +1201,7 @@ Firmware Version | The firmware the device reports. Also shown on the device pag
 Serial Number | The serial the device reports. On an NVR every channel reports the recorder's serial, because every channel is the same physical box
 License Plate | The last recognized license plate reported by the camera's ANPR/Traffic AI, including attributes for confidence, vehicle type, vehicle color, brand/logo, model/series, and direction
 Last recognized face | The name of the last person the device's face recognition matched, with the database, similarity and what it saw as attributes. Created only on channels with FaceRecognition selected. See [Face recognition](#face-recognition)
-Profile | Which day/night lighting profile the camera is using right now. Useful because a camera can change profile by itself, and the illuminator and infrared settings are stored per profile
+Profile | Which day/night lighting profile the camera is using right now. Useful because a camera can change profile by itself, and the illuminator and infrared settings are stored per profile. A camera whose Profile Management is set to Day/Night does not report which of the two it is on, and this can read Day there at night
 
 ## Selects
 

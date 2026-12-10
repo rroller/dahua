@@ -187,6 +187,7 @@ class DahuaInfraredLight(DahuaBaseEntity, LightEntity):
             dahua_utils.hass_brightness_to_dahua_brightness(
                 kwargs.get(ATTR_BRIGHTNESS)
             ),
+            level_given=kwargs.get(ATTR_BRIGHTNESS) is not None,
         )
 
     async def async_turn_on(self, **kwargs):

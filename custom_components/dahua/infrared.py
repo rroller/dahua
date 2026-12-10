@@ -52,7 +52,14 @@ def infrared_transports(coordinator) -> list:
     appended only when the device serves a row there, and is reached only once v1
     has refused -- see `infrared_transport` in coordinator.py for why the rule is
     "what the device accepts" and not "what the device reports it has".
+
+    Only v2 on a camera that switches between Day and Night by itself. v1 is one
+    row there, and cannot reach both profiles. Nor can the check after it always
+    tell: on a light already on, a new level written to a v1 row that drives
+    nothing reads back `Manual` as asked, and v2 was never tried (#1230).
     """
+    if coordinator.get_infrared_other_v2_rows():
+        return [refusals.INFRARED_V2]
     paths = [refusals.INFRARED_V1]
     if coordinator.get_infrared_v2_row() is not None:
         paths.append(refusals.INFRARED_V2)
@@ -105,6 +112,63 @@ def _readback_is_fresh(coordinator, samples_before: int) -> bool:
     )
 
 
+def _stored_level(coordinator, row: str, bank: str | None, otherwise: int):
+    """The level this row holds now, or `otherwise` where it reports none."""
+    held = coordinator.data.get(f"table.{row}.{bank}[0].Light")
+    return otherwise if held in (None, "") else held
+
+
+async def _async_write_v2_rows(
+    coordinator, mode: str, brightness: int, level_given: bool
+) -> list:
+    """Write the mode to every Lighting_V2 row this channel may be using.
+
+    Answers the rows written, so that those are the ones checked.
+
+    One row, except on a camera that switches between Day and Night by itself:
+    see `get_infrared_other_v2_rows`. Each profile has its own level there, and
+    @sdrapha's had Day at 100 and Night at 1 (#1230). So a press that named no
+    level leaves each row the one it holds, and a press that named one sets both.
+    """
+    channel = coordinator.get_channel()
+    rows = [
+        coordinator.get_infrared_v2_row(),
+        *coordinator.get_infrared_other_v2_rows(),
+    ]
+    for profile, index, bank in rows:
+        level = brightness
+        if len(rows) > 1 and not level_given:
+            level = _stored_level(
+                coordinator,
+                f"Lighting_V2[{channel}][{profile}][{index}]",
+                bank,
+                brightness,
+            )
+        await coordinator.client.async_set_lighting_v2_mode(
+            channel, mode, level, profile, index, bank
+        )
+    return rows
+
+
+def _rows_after_write(coordinator, rows: list, mode: str) -> str | None:
+    """What the rows that were written say now: `mode`, or what disagrees.
+
+    The rows themselves, remembered from before the write, and not found again
+    in the new reply. A reply that leaves one out would otherwise be judged on
+    the one it kept, and the one it left out may be the live one (review of
+    #1279). None means no row disagrees and at least one is not there to ask.
+    """
+    channel = coordinator.get_channel()
+    held = [
+        coordinator.data.get(f"table.Lighting_V2[{channel}][{profile}][{index}].Mode")
+        for profile, index, _bank in rows
+    ]
+    wrong = next((value for value in held if value and value != mode), None)
+    if wrong is not None:
+        return wrong
+    return mode if all(held) else None
+
+
 def forget_refused_infrared_writes(coordinator=None) -> None:
     """Drop what was learnt, so the device is asked again.
 
@@ -118,10 +182,17 @@ def forget_refused_infrared_writes(coordinator=None) -> None:
         refusals.forget(coordinator, path)
 
 
-async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> None:
+async def async_write_infrared_mode(
+    coordinator, mode: str, brightness: int, *, level_given: bool = True
+) -> None:
     """Write one infrared mode and brightness, and raise if it did not take.
 
     `mode` is the device's own spelling: `Auto`, `Manual` or `Off`.
+
+    `level_given` is whether somebody asked for `brightness`, as opposed to the
+    caller filling it in for a change of mode. The number cannot say: turning
+    the light off arrives here as 100, and a level asked for can equal the one
+    already held. Only a camera with a level per profile treats them apart.
 
     Refreshes before checking, because the check is against what the device
     reports rather than what it was asked, and reads the *mode* rather than
@@ -157,11 +228,11 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
         # What the warnings below may promise. None means this is the last path
         # there is, so a refusal here really does end the control.
         instead = untried[position + 1] if position + 1 < len(untried) else None
+        rows = []
         try:
             if path == refusals.INFRARED_V2:
-                profile, index, bank = coordinator.get_infrared_v2_row()
-                await coordinator.client.async_set_lighting_v2_mode(
-                    channel, mode, brightness, profile, index, bank
+                rows = await _async_write_v2_rows(
+                    coordinator, mode, brightness, level_given
                 )
             else:
                 await coordinator.client.async_set_lighting_v1_mode(
@@ -201,8 +272,13 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
         reads_v2 = coordinator.infrared_reads_lighting_v2()
         samples_before = coordinator.lighting_v2_samples() if reads_v2 else 0
         await coordinator.async_refresh()
-        reported = coordinator.get_infrared_mode()
-        if not reported or reported == mode:
+        missing = False
+        if len(rows) > 1:
+            reported = _rows_after_write(coordinator, rows, mode)
+            missing = reported is None
+        else:
+            reported = coordinator.get_infrared_mode()
+        if not missing and (not reported or reported == mode):
             # Empty means no Lighting row for this channel at all, so there is
             # nothing to compare against, and raising would put an error on
             # every press for a device this entity should not exist on.
@@ -234,6 +310,13 @@ async def async_write_infrared_mode(coordinator, mode: str, brightness: int) -> 
             if instead is None:
                 return
             continue
+
+        if missing:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="infrared_write_unconfirmed",
+                translation_placeholders={"device": device, "wanted": mode},
+            )
 
         if instead is None:
             # The last path there is. Nothing is learnt here: a write can be

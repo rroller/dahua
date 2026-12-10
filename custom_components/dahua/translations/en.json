@@ -679,6 +679,9 @@
         "infrared_write_ignored": {
             "message": "{device} accepted the infrared change and did not make it: asked for {wanted}, still reports {reported}. A recorder can answer OK for a camera it will not pass the setting on to."
         },
+        "infrared_write_unconfirmed": {
+            "message": "{device} accepted the infrared change to {wanted}, but its next reply left out one of its Day and Night settings, so the change could not be confirmed. Check whether the light changed, and try again if it did not."
+        },
         "infrared_write_refused": {
             "message": "{device} would not change its infrared light: {reason}"
         },

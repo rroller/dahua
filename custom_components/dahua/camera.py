@@ -629,7 +629,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
                 vol.Required("mode"): vol.In(
                     ["On", "on", "Off", "off", "Auto", "auto"]
                 ),
-                vol.Optional("brightness", default=100): vol.All(
+                # No default here: the method fills in 100, and has to know
+                # whether a level was asked for (#1230).
+                vol.Optional("brightness"): vol.All(
                     vol.Coerce(int), vol.Range(min=0, max=100)
                 ),
             },
@@ -1173,7 +1175,7 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         """Return the name of this camera."""
         return self._name
 
-    async def async_set_infrared_mode(self, mode: str, brightness: int):
+    async def async_set_infrared_mode(self, mode: str, brightness: int | None = None):
         """Handles the service call from SERVICE_SET_INFRARED_MODE to set infrared mode and brightness
 
         Through the same path the light entity and the mode select use. This
@@ -1186,6 +1188,9 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         an error the caller sees. So on those channels the light entity worked
         and this service failed silently.
         """
+        level_given = brightness is not None
+        if not level_given:
+            brightness = 100
         if self._logical_channel != self._coordinator.get_channel():
             # The SDT4E425's second sensor is a camera entity on another channel
             # of one coordinator. async_write_infrared_mode reads the profile,
@@ -1205,7 +1210,10 @@ class DahuaCamera(DahuaBaseEntity, Camera):
 
         # async_write_infrared_mode refreshes the coordinator itself.
         await async_write_infrared_mode(
-            self._coordinator, INFRARED_SERVICE_MODES[mode.lower()], brightness
+            self._coordinator,
+            INFRARED_SERVICE_MODES[mode.lower()],
+            brightness,
+            level_given=level_given,
         )
 
     async def async_set_illuminator_mode(self, mode: str, brightness: int):

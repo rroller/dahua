@@ -624,6 +624,9 @@
         "infrared_write_ignored": {
             "message": "{device} aceptó el cambio de infrarrojos, pero no lo aplicó: se solicitó {wanted} y sigue indicando {reported}. Un grabador puede responder OK aunque no transfiera el ajuste a una cámara."
         },
+        "infrared_write_unconfirmed": {
+            "message": "{device} aceptó el cambio de infrarrojos a {wanted}, pero su siguiente respuesta omitió uno de los ajustes de Día y Noche, así que no se pudo confirmar el cambio. Compruebe si la luz cambió y, si no, inténtelo de nuevo."
+        },
         "infrared_write_refused": {
             "message": "{device} rechazó el cambio de iluminación infrarroja: {reason}"
         },
