@@ -8420,6 +8420,29 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             self.get_illuminator_index(),
         )
 
+    def get_illuminator_other_row(self) -> tuple | None:
+        """(profile, index, bank) of a second row the white light has to reach.
+
+        None everywhere but on a camera that switches between Day and Night by
+        itself, where either may be live and it does not say which (#647). None
+        there too when the other profile serves no white light.
+        """
+        if not self._profile_switches_by_itself:
+            return None
+        profile = next(
+            other
+            for other in DAY_NIGHT_SWITCH_PROFILES
+            if other != str(self.get_profile_mode())
+        )
+        index = illuminator_light_index(self.data, self._channel, profile)
+        row = "table.Lighting_V2[{0}][{1}][{2}].".format(self._channel, profile, index)
+        if self.data.get(row + "Mode") is None:
+            return None
+        if self.data.get(row + "LightType") not in (None, WHITE_LIGHT):
+            return None
+        bank = illuminator_brightness_bank(self.data, self._channel, profile, index)
+        return profile, index, bank
+
     def is_illuminator_on(self) -> bool:
         """Return true if the illuminator light is on"""
         # profile_mode 0=day, 1=night, 2=scene

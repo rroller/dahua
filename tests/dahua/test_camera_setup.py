@@ -328,6 +328,15 @@ async def test_a_recorder_where_no_channel_has_one_still_does_not_get_it(setup):
     assert camera_module.SERVICE_SET_ILLUMINATOR_MODE not in setup.platform.registered
 
 
+async def test_the_illuminator_service_does_not_invent_a_brightness(setup):
+    """For the reason the infrared one does not, below (#647)."""
+    await setup(_Coordinator(illuminator=True))
+    schema = vol.Schema(setup.platform.schemas["set_illuminator_mode"])
+
+    assert schema({"mode": "Auto"}) == {"mode": "Auto"}
+    assert schema({"mode": "On", "brightness": 1})["brightness"] == 1
+
+
 async def test_the_infrared_service_does_not_invent_a_brightness(setup):
     """A default here is indistinguishable from a level somebody asked for, and
     a camera with a level per profile lost Night's to it (review of #1279)."""

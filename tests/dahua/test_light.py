@@ -321,6 +321,11 @@ class _Coordinator:
     def get_illuminator_brightness(self):
         return self.illuminator_brightness
 
+    def get_illuminator_other_row(self):
+        """None: these cameras do not switch profiles by themselves. The ones
+        that do are in test_the_white_light_on_a_day_night_camera.py."""
+        return None
+
     def get_illuminator_index(self):
         return self.illuminator_index
 
