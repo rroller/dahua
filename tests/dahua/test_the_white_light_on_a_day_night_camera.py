@@ -12,6 +12,8 @@ per profile. `lit()` is what it would do with its lamp, which needs both the
 live profile's row on Manual and its scheme on WhiteMode (also measured there).
 """
 
+import asyncio
+
 import pytest
 
 from custom_components.dahua import DahuaDataUpdateCoordinator
@@ -24,7 +26,11 @@ DAY, NIGHT = "0", "1"
 
 
 class _Camera:
-    """Both profiles of both tables. Every write is stored where it was sent."""
+    """Both profiles of both tables. Every write is stored where it was sent.
+
+    Every request gives way once, as one over a network does. Without that two
+    tasks here would run one after the other whatever the code did.
+    """
 
     def __init__(self, scheme=True):
         self.scheme = {DAY: "AIMode", NIGHT: "AIMode"} if scheme else {}
@@ -53,16 +59,19 @@ class _Camera:
             data[f"{base}[1].MiddleLight[0].Light"] = str(level)
         return data
 
-    def _store(self, *write):
+    async def _store(self, *write):
+        await asyncio.sleep(0)
         self.before_write()
         self.writes.append(write)
 
     async def async_get_lighting_v2_live_state(self, channel, profile, index):
         assert (channel, index) == (0, 1), "that is not the white light"
+        await asyncio.sleep(0)
         mode, level = self.row[profile]
         return mode, "MiddleLight", level
 
     async def async_get_lighting_scheme_mode(self, channel, profile):
+        await asyncio.sleep(0)
         if not self.scheme:
             return None
         if profile not in self.scheme:
@@ -75,21 +84,21 @@ class _Camera:
     async def async_set_lighting_scheme(self, channel, profile, mode):
         if not self.scheme:
             raise ValueError("This device does not expose LightingScheme")
-        self._store("scheme", profile, mode)
+        await self._store("scheme", profile, mode)
         self.scheme[profile] = mode
 
     async def async_set_lighting_v2(
         self, channel, enabled, brightness, profile, index, bank
     ):
         assert (channel, enabled, index, bank) == (0, True, 1, "MiddleLight")
-        self._store("row", profile, "Manual", brightness)
+        await self._store("row", profile, "Manual", brightness)
         self.row[profile] = ("Manual", brightness)
 
     async def async_set_lighting_v2_raw(
         self, channel, profile, index, mode, bank, brightness=None
     ):
         assert (channel, index, bank) == (0, 1, "MiddleLight")
-        self._store("row", profile, mode, brightness)
+        await self._store("row", profile, mode, brightness)
         held = self.row[profile][1] if brightness is None else brightness
         self.row[profile] = (mode, held)
 
@@ -97,7 +106,7 @@ class _Camera:
         self, channel, mode, brightness, profile, index, bank
     ):
         assert (channel, index, bank) == (0, 1, "MiddleLight")
-        self._store("row", profile, mode, int(brightness))
+        await self._store("row", profile, mode, int(brightness))
         self.row[profile] = (mode, int(brightness))
 
 
@@ -343,13 +352,84 @@ async def test_our_own_restore_is_not_taken_for_somebody_elses_change():
     async def restore(*row):
         await original(*row)
         await light._coordinator.async_refresh()
-        await light._async_release_externally_changed_override()
-        assert light._restore_store.data is not None
+        assert light._rows_changed_outside() is False
 
     light._restore_camera_lighting = restore
     await light.async_turn_off()
 
     assert camera.state() == before
+
+
+# --- at the same time -----------------------------------------------------------
+#
+# A change somebody makes to one row has the poll put the other back, in a task
+# of its own, and a press can arrive while it does.
+
+
+async def _release_beside(press, first):
+    """The light on, Night changed by somebody, and both tasks let go at once."""
+    camera = _Camera()
+    light = _entity(camera)
+    await light.async_turn_on(brightness=64)
+    camera.row[NIGHT] = ("Auto", 77)
+    await light._coordinator.async_refresh()
+    tasks = [light._async_release_externally_changed_override(), press(light)]
+    await asyncio.gather(*(tasks if first == "release" else reversed(tasks)))
+    return camera, light
+
+
+@pytest.mark.parametrize("first", ["release", "press"])
+async def test_a_press_during_a_release_leaves_one_of_the_two_outcomes(first):
+    """On and owned, with everything to put back, whichever went first."""
+    camera, light = await _release_beside(
+        lambda light: light.async_turn_on(brightness=255), first
+    )
+
+    assert light.is_on is True
+    assert camera.row == {DAY: ("Manual", 100), NIGHT: ("Manual", 100)}
+    assert light._restore_store.data is not None
+
+    await light.async_turn_off()
+    assert camera.row[DAY] == ("Auto", 100)
+    assert camera.scheme[DAY] == "AIMode"
+    assert light._restore_store.data is None
+
+
+@pytest.mark.parametrize("first", ["release", "press"])
+async def test_off_during_a_release_puts_the_row_back_once(first):
+    camera, light = await _release_beside(lambda light: light.async_turn_off(), first)
+
+    assert light.is_on is False
+    assert camera.row == {DAY: ("Auto", 100), NIGHT: ("Auto", 77)}
+    assert camera.scheme[DAY] == "AIMode"
+    assert light._restore_store.data is None
+
+
+async def test_off_pressed_while_it_is_still_turning_on():
+    camera = _Camera()
+    before = camera.state()
+    light = _entity(camera)
+
+    await asyncio.gather(light.async_turn_on(brightness=64), light.async_turn_off())
+
+    assert light.is_on is False
+    assert camera.state() == before
+    assert light._restore_store.data is None
+
+
+async def test_a_press_during_reboot_recovery_waits_for_it():
+    camera = _Camera()
+    light = _entity(camera)
+    await light.async_turn_on(brightness=64)
+
+    await asyncio.gather(
+        light._async_handle_camera_reboot(1), light.async_turn_on(brightness=255)
+    )
+
+    assert light.is_on is True
+    assert camera.row == {DAY: ("Manual", 100), NIGHT: ("Manual", 100)}
+    await light.async_turn_off()
+    assert camera.row == {DAY: ("Auto", 100), NIGHT: ("Manual", 3)}
 
 
 # --- interrupted ----------------------------------------------------------------

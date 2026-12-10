@@ -258,6 +258,9 @@ class DahuaIlluminator(DahuaBaseEntity, LightEntity):
     # for somebody else's change, and the next OFF has to finish it.
     _restore_unfinished = False
 
+    # Built on first use, as an entity here can exist without its __init__.
+    _turn_lock = None
+
     def __init__(self, coordinator: DahuaDataUpdateCoordinator, entry):
         super().__init__(coordinator, entry)
         self._coordinator = coordinator
@@ -423,7 +426,12 @@ class DahuaIlluminator(DahuaBaseEntity, LightEntity):
                 "recovering persistent override"
             )
 
-            recovered = await self._recover_persisted_override()
+            async with self._one_at_a_time():
+                recovered = await self._recover_persisted_override()
+                if recovered:
+                    # In the same turn, or a press waiting for this one would
+                    # have its own override forgotten.
+                    self._reset_override_state()
 
             if not recovered:
                 _LOGGER.warning(
@@ -439,10 +447,6 @@ class DahuaIlluminator(DahuaBaseEntity, LightEntity):
                 self._seen_reboot_generation,
                 generation,
             )
-
-            # Reboot ends the HA manual override only after recovery has
-            # completed or the saved snapshot was confirmed stale.
-            self._reset_override_state()
 
             self.async_write_ha_state()
 
@@ -512,6 +516,19 @@ class DahuaIlluminator(DahuaBaseEntity, LightEntity):
         self._light_restore = None
         self._other_restore = None
         self._restore_unfinished = False
+
+    def _one_at_a_time(self) -> asyncio.Lock:
+        """Held by everything that changes what HA has overridden.
+
+        A press is not the only one. A poll that finds one row changed by
+        somebody puts the other back, and a reboot puts both back, each in a
+        task of its own. Let in between the requests of a press, those restored
+        one row and dropped the saved state of both, leaving a light on that
+        this entity showed as off.
+        """
+        if self._turn_lock is None:
+            self._turn_lock = asyncio.Lock()
+        return self._turn_lock
 
     def _owned_rows(self) -> list:
         """(scheme_restore, light_restore) for every row HA has overridden."""
@@ -626,6 +643,11 @@ class DahuaIlluminator(DahuaBaseEntity, LightEntity):
 
     async def _async_release_externally_changed_override(self):
         """Release HA ownership after another control path changes the light."""
+        async with self._one_at_a_time():
+            await self._async_release_what_changed()
+
+    async def _async_release_what_changed(self):
+        """Judge the rows again, now that nothing else is changing them."""
 
         try:
             if not self._manual_on:
@@ -989,6 +1011,11 @@ class DahuaIlluminator(DahuaBaseEntity, LightEntity):
 
     async def async_turn_on(self, **kwargs):
         """Force the physical white illuminator on."""
+        async with self._one_at_a_time():
+            await self._async_override(**kwargs)
+
+    async def _async_override(self, **kwargs):
+        """`async_turn_on`, once it is its turn."""
 
         hass_brightness = kwargs.get(ATTR_BRIGHTNESS)
 
@@ -1290,6 +1317,11 @@ class DahuaIlluminator(DahuaBaseEntity, LightEntity):
 
     async def async_turn_off(self, **kwargs):
         """Turn off white-light override and restore original Smart Dual Light config."""
+        async with self._one_at_a_time():
+            await self._async_let_go(**kwargs)
+
+    async def _async_let_go(self, **kwargs):
+        """`async_turn_off`, once it is its turn."""
 
         if (
             self._coordinator.uses_lighting_scheme_illuminator()
