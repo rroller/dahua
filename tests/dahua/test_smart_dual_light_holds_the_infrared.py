@@ -302,6 +302,7 @@ class _DualLight(_Device):
         self.data.update(_scheme(0, 0, scheme))
         self.scheme_reads = 0
         self.scheme_raises = None
+        self.scheme_omits = set()
         self.v1_raises = None
 
     def switch_to(self, scheme):
@@ -322,6 +323,10 @@ class _DualLight(_Device):
             key: value
             for key, value in self.data.items()
             if key.startswith("table.LightingScheme[%d][" % channel)
+            and not any(
+                key.startswith("table.LightingScheme[%d][%s]" % (channel, profile))
+                for profile in self.scheme_omits
+            )
         }
 
 
@@ -334,9 +339,11 @@ def _polled(device, **kwargs):
     async def refresh():
         await lighting()
         if coordinator.last_update_success:
-            coordinator.data.update(
-                await coordinator._async_fetch_channel_lighting_scheme()
-            )
+            scenes = await coordinator._async_fetch_channel_lighting_scheme()
+            # Replaced, as the poll does, so a profile left out is gone.
+            for key in [k for k in coordinator.data if "LightingScheme[" in k]:
+                del coordinator.data[key]
+            coordinator.data.update(scenes)
 
     coordinator.async_refresh = refresh
     return coordinator
@@ -540,6 +547,160 @@ async def test_a_refusal_on_a_camera_with_no_mode_costs_no_read():
 
     assert device.scheme_reads == 0
     assert _v1_refused(coordinator)
+
+
+# --- a reply that leaves the profile out ---------------------------------------------
+#
+# Found by @rroller in review. The client accepts a list that stops short, so the
+# read succeeds and says nothing about the profile being written. That was taken
+# for "no mode holds it", and both paths were remembered as refused until reload.
+
+
+def _night(polled="InfraredMode", **kwargs):
+    """A camera on its Night profile, whose poll reported both profiles' modes."""
+    device = _DualLight("InfraredMode", **kwargs)
+    device.data.update(
+        {
+            key.replace("[0][0]", "[0][1]", 1): value
+            for key, value in list(device.data.items())
+            if key.startswith("table.Lighting_V2[0][0]")
+        }
+    )
+    device.data["table.Lighting[0][1].Mode"] = "Off"
+    device.data.update(_scheme(0, 1, polled))
+    return device
+
+
+async def test_a_reply_without_the_profile_does_not_block_the_light_until_reload():
+    device = _night(v2_write_raises=_response_error(403, "No"))
+    coordinator = _polled(device, profile="1")
+    device.v1_raises = _response_error(403, "Forbidden")
+    device.scheme_omits = {1}
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert caught.value.translation_key == "infrared_write_refused"
+    assert device.scheme_reads == 2, "asked about each refusal"
+    assert not _v1_refused(coordinator)
+    assert not _v2_refused(coordinator)
+
+    device.scheme_omits = set()
+    device.v1_raises = device.v2_write_raises = None
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+    assert device.data["table.Lighting_V2[0][1][0].Mode"] == "Manual"
+
+
+async def test_the_same_refusals_are_learnt_when_the_reply_has_the_profile():
+    """The control: only the missing profile is what stopped it being learnt."""
+    device = _night(v2_write_raises=_response_error(403, "No"))
+    coordinator = _polled(device, profile="1")
+    device.v1_raises = _response_error(403, "Forbidden")
+
+    with pytest.raises(HomeAssistantError):
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert _v1_refused(coordinator)
+    assert _v2_refused(coordinator)
+
+
+async def test_a_profile_the_poll_had_already_left_out_is_asked_about_too():
+    """The short reply can be the poll's, before the press."""
+    device = _night()
+    device.scheme_omits = {1}
+    coordinator = _polled(device, profile="1")
+    await coordinator.async_refresh()
+    device.v1_raises = _response_error(403, "Forbidden")
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert len(device.v2_writes) == 1
+    assert not _v1_refused(coordinator)
+
+
+async def test_an_ignored_write_is_not_learnt_when_the_refresh_left_it_out():
+    """No refusal here: v1 stores the write and moves nothing, and the refresh
+    that shows it does not say whether the camera has taken the light."""
+    device = _night()
+    coordinator = _polled(device, profile="1")
+    device.switch_to("AIMode")
+    device.scheme_omits = {1}
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert len(device.v2_writes) == 1
+    assert not _v1_refused(coordinator)
+
+
+async def test_a_second_read_without_the_profile_leaves_the_polled_answer_standing():
+    """Not "the camera has left Smart Dual Light": it did not say."""
+    device = _night(polled="AIMode")
+    coordinator = _polled(device, profile="1")
+    device.scheme_omits = {1}
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert caught.value.translation_key == KEY
+    assert device.v1_writes == device.v2_writes == []
+
+
+# --- a camera that switches between Day and Night by itself (#1230) ------------------
+#
+# Both profiles' rows are written there, so either one's mode can be why.
+
+
+def _switching(day, night, **kwargs):
+    device = _night(polled=night, **kwargs)
+    device.switch_to(day)
+    coordinator = _polled(device, profile="0")
+    coordinator._profile_switches_by_itself = True
+    return device, coordinator
+
+
+async def test_a_refusal_is_not_learnt_while_the_day_profile_holds_the_light():
+    device, coordinator = _switching(
+        "AIMode", "InfraredMode", v2_write_raises=_response_error(403, "No")
+    )
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert caught.value.translation_key == TAKEN
+    assert not _v2_refused(coordinator)
+
+
+async def test_a_refusal_is_not_learnt_when_the_reply_leaves_out_the_day_profile():
+    device, coordinator = _switching(
+        "InfraredMode", "InfraredMode", v2_write_raises=_response_error(403, "No")
+    )
+    device.scheme_omits = {0}
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert caught.value.translation_key == "infrared_write_refused"
+    assert not _v2_refused(coordinator)
+
+
+async def test_day_in_smart_dual_light_does_not_stop_a_write_night_can_use():
+    """Infrared is for the dark, and Night is the profile the light shows."""
+    device, coordinator = _switching("AIMode", "InfraredMode")
+
+    await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert device.data["table.Lighting_V2[0][1][0].Mode"] == "Manual"
+    assert device.data["table.Lighting_V2[0][0][0].Mode"] == "Manual"
+
+
+async def test_night_in_smart_dual_light_is_refused_before_anything_is_sent():
+    device, coordinator = _switching("InfraredMode", "AIMode")
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, "Manual", 100)
+
+    assert caught.value.translation_key == KEY
+    assert device.v2_writes == []
 
 
 # --- what the entity reports ------------------------------------------------------

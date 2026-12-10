@@ -421,7 +421,10 @@ class DahuaInfraredModeSelect(DahuaBaseEntity, SelectEntity):
         # quietly change the brightness as well. Full only when it reports none.
         level = self._coordinator.get_infrared_level()
         await async_write_infrared_mode(
-            self._coordinator, mode, 100 if level is None else level
+            self._coordinator,
+            mode,
+            100 if level is None else level,
+            level_given=False,
         )
 
 

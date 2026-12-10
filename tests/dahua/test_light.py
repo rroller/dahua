@@ -293,6 +293,11 @@ class _Coordinator:
         against; test_driving_infrared_through_lighting_v2.py covers the other."""
         return self.infrared_v2_row
 
+    def get_infrared_other_v2_rows(self):
+        """None: these cameras do not switch profiles by themselves. The ones
+        that do are in test_a_camera_that_switches_day_and_night_itself.py."""
+        return []
+
     def infrared_reads_lighting_v2(self):
         """Whether the mode is read from Lighting_V2, which is wherever a row
         exists. Weaker than the test the *write* uses, deliberately: see

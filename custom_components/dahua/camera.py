@@ -50,10 +50,15 @@ from custom_components.dahua.rpc2 import Rpc2MethodRefused
 from custom_components.dahua.vto import CancelCallRefused
 
 from .const import (
+    BACKCHANNEL_STREAM_MAIN,
+    BACKCHANNEL_STREAM_SUB,
+    BACKCHANNEL_STREAM_SUB_2,
     BACKED_UP_TABLES,
-    REDACTED_BACKUP_FIELDS,
+    CONF_BACKCHANNEL_STREAM,
     CONF_DISABLE_BACKCHANNEL,
+    DEFAULT_BACKCHANNEL_STREAM,
     DOMAIN,
+    REDACTED_BACKUP_FIELDS,
 )
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
@@ -624,7 +629,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
                 vol.Required("mode"): vol.In(
                     ["On", "on", "Off", "off", "Auto", "auto"]
                 ),
-                vol.Optional("brightness", default=100): vol.All(
+                # No default here: the method fills in 100, and has to know
+                # whether a level was asked for (#1230).
+                vol.Optional("brightness"): vol.All(
                     vol.Coerce(int), vol.Range(min=0, max=100)
                 ),
             },
@@ -712,6 +719,50 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
         },
         "async_goto_preset_position",
     )
+
+
+BACKCHANNEL_STREAM_INDEX = {
+    BACKCHANNEL_STREAM_MAIN: 0,
+    BACKCHANNEL_STREAM_SUB: 1,
+    BACKCHANNEL_STREAM_SUB_2: 2,
+}
+
+
+def stream_disables_backchannel(
+    disable_backchannel: bool,
+    backchannel_stream: str = DEFAULT_BACKCHANNEL_STREAM,
+    stream_index: int = 0,
+    max_streams: int | None = None,
+) -> bool:
+    """Whether this stream's RTSP source should close the backchannel (#595, #1253).
+
+    `disable_backchannel` closes it on every stream. Otherwise, selecting a
+    specific stream closes the backchannel on all other streams so a dashboard
+    watching Main does not hold the camera's single backchannel away from Sub.
+
+    A chosen stream the channel does not have is treated as "All streams".
+    Closing the backchannel on every stream it does have would be
+    `disable_backchannel` by another name, with no explanation (#1272 review).
+    """
+    if disable_backchannel:
+        return True
+    wanted_index = BACKCHANNEL_STREAM_INDEX.get(backchannel_stream)
+    if wanted_index is None:
+        return False
+    if max_streams is not None and wanted_index >= max_streams:
+        return False
+    return stream_index != wanted_index
+
+
+def _coordinator_max_streams(coordinator) -> int | None:
+    """Return the channel's stream count, or None when an uninitialised double lacks it."""
+    getter = getattr(coordinator, "get_max_streams", None)
+    if getter is None:
+        return None
+    try:
+        return getter()
+    except AttributeError:
+        return None
 
 
 def rtsp_stream_source(url: str, disable_backchannel: bool) -> str:
@@ -856,14 +907,19 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         self._unique_id = coordinator.get_serial_number() + "_" + suffix
         self._stream_index = stream_index
         self._motion_status = False
-        disable_backchannel = coordinator.channel_option(
-            CONF_DISABLE_BACKCHANNEL, False
+        disable_backchannel = stream_disables_backchannel(
+            bool(coordinator.channel_option(CONF_DISABLE_BACKCHANNEL, False)),
+            coordinator.channel_option(
+                CONF_BACKCHANNEL_STREAM, DEFAULT_BACKCHANNEL_STREAM
+            ),
+            stream_index,
+            _coordinator_max_streams(coordinator),
         )
         self._stream_source = rtsp_stream_source(
             coordinator.client.get_rtsp_stream_url(self._channel_number, stream_index),
             disable_backchannel,
         )
-        self._disable_backchannel = bool(disable_backchannel)
+        self._disable_backchannel = disable_backchannel
         self._refresh_talking()
 
     def _refresh_talking(self) -> None:
@@ -1119,7 +1175,7 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         """Return the name of this camera."""
         return self._name
 
-    async def async_set_infrared_mode(self, mode: str, brightness: int):
+    async def async_set_infrared_mode(self, mode: str, brightness: int | None = None):
         """Handles the service call from SERVICE_SET_INFRARED_MODE to set infrared mode and brightness
 
         Through the same path the light entity and the mode select use. This
@@ -1132,6 +1188,9 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         an error the caller sees. So on those channels the light entity worked
         and this service failed silently.
         """
+        level_given = brightness is not None
+        if not level_given:
+            brightness = 100
         if self._logical_channel != self._coordinator.get_channel():
             # The SDT4E425's second sensor is a camera entity on another channel
             # of one coordinator. async_write_infrared_mode reads the profile,
@@ -1151,7 +1210,10 @@ class DahuaCamera(DahuaBaseEntity, Camera):
 
         # async_write_infrared_mode refreshes the coordinator itself.
         await async_write_infrared_mode(
-            self._coordinator, INFRARED_SERVICE_MODES[mode.lower()], brightness
+            self._coordinator,
+            INFRARED_SERVICE_MODES[mode.lower()],
+            brightness,
+            level_given=level_given,
         )
 
     async def async_set_illuminator_mode(self, mode: str, brightness: int):

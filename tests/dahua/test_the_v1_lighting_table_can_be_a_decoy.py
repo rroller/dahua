@@ -205,6 +205,10 @@ def _coordinator(device, profile="0", channel=0, refresh_fails=False):
             }
         )
         table = await DahuaDataUpdateCoordinator._async_fetch_lighting_v2(coordinator)
+        # Replaced, as the poll does: it starts from an empty dict, so a row the
+        # reply leaves out is gone rather than still holding its old value.
+        for key in [k for k in coordinator.data if k.startswith("table.Lighting_V2[")]:
+            del coordinator.data[key]
         if table is not None:
             coordinator.data.update(table)
         coordinator.last_update_success = True

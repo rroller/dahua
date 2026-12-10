@@ -253,6 +253,42 @@ def profile_management_values(
     return mode, tuple(values)
 
 
+# VideoInMode.Mode for what the camera's web page calls Day/Night: it moves
+# between its Day and Night profiles by itself, on the light it sees.
+DAY_NIGHT_SWITCH_MODE = 2
+
+# The Night profile and the Day profile, Night first. See
+# `profile_switches_by_itself`.
+DAY_NIGHT_SWITCH_PROFILES = ("1", "0")
+
+
+def profile_switches_by_itself(data: Mapping[str, Any], channel: int) -> bool:
+    """Whether this channel changes between Day and Night without saying so.
+
+    Measured on two cameras, by their owners:
+
+    * IP8M-T2599E, 2.820 (@sdrapha, #1230): `Mode=2, Config=[0, 1]`, with the
+      web page on Day/Night. At night the infrared followed profile 1.
+    * HFW3449T-ZS-IL, 3.140 (@roby-esc, #647): `Mode=2, Config[0]=0,
+      ConfigEx=Day` with the web page showing Night, and the same three values
+      with it showing Day. At night the lights followed profile 1.
+
+    So nothing in this table names the live profile, and reading one out of it
+    answers Day all night. No other read is known to either: `DncMode` from
+    `getVideoInStatus` followed the picture's colour and not the profile (#647).
+
+    Not `Config[0]=2`, which is one General profile for all conditions whatever
+    the rest says (#605). Nor `Mode=3`, where profile 0 was measured live at
+    night (@kmich, #647).
+    """
+    values = profile_management_values(data, channel)
+    return (
+        values is not None
+        and values[0] == DAY_NIGHT_SWITCH_MODE
+        and values[1][0] in (0, 1)
+    )
+
+
 def resolve_profile_management_mode(
     data: Mapping[str, Any], channel: int
 ) -> str | None:

@@ -150,6 +150,11 @@ class _Coordinator:
     def is_motion_detection_enabled(self):
         return True
 
+    def get_infrared_other_v2_rows(self):
+        """None: these cameras do not switch profiles by themselves. The ones
+        that do are in test_a_camera_that_switches_day_and_night_itself.py."""
+        return []
+
     def infrared_reads_lighting_v2(self):
         """Whether the mode is read from Lighting_V2, which is wherever a row
         exists. Calls `get_infrared_v2_row` rather than reading a stored value,

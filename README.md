@@ -507,6 +507,12 @@ is turned on. The browser's microphone goes over WebRTC to the go2rtc inside Hom
 Assistant, which sends it to the doorbell on the RTSP backchannel of the stream.
 Measured on a DHI-VTO2311R-WP with Home Assistant 2026.11.0 (#1162).
 
+- **The button is only in the camera's own pop-up**, the one that opens when you
+  select the camera entity. Home Assistant's dashboard cards play the stream without
+  it, and a custom card has its own rules for its own microphone. If the pop-up is
+  playing over HLS instead of WebRTC, the button is greyed out. Two-way audio is not
+  part of `supported_features`, so a `2` there (streaming) is normal on a camera that
+  can be talked to. Read from the source of Home Assistant 2026.12.1.
 - **The browser needs HTTPS** to open the microphone. Over plain `http://` the
   button is there, but talking does not start. The companion app on a plain HTTP
   internal URL is the same.
@@ -520,6 +526,20 @@ Measured on a DHI-VTO2311R-WP with Home Assistant 2026.11.0 (#1162).
   A headset, or muting the incoming audio while talking, avoids it.
 - **The option *Don't open the two-way audio channel when streaming*** removes the
   talk button, because go2rtc is then told not to open the backchannel.
+- **The option *Stream for two-way audio (talking from Home Assistant)*** restricts
+  the RTSP backchannel to one stream (`Main stream only`, `Sub stream only`, or
+  `Sub stream 2 only`) by adding `#backchannel=0` to the other streams (#1253).
+  Some Dahua cameras accept only one backchannel at a time (reported on
+  DH-IPC-HDW2549T-S-PV, #1253), so if a dashboard keeps the main stream open in
+  H.265 while you talk on the sub stream, picking `Sub stream only` prevents the
+  main stream from holding the backchannel.
+  **Choose a stream nothing else plays.** Having the chosen stream open in one
+  camera pop-up can stop another device from talking. @defre92 measured it on two of
+  those cameras: with `Main stream only`, a phone could talk while a wall tablet
+  showed only the dashboard, and no longer once the tablet opened the main stream's
+  pop-up; with `Sub stream only`, every view on the main entity and the talk
+  button used from the `_sub` entity, both worked at once. The `_sub` entity is
+  disabled until you enable it.
 - **A camera entity whose *Orientation* is set has no talk button.** With anything
   but "No transform" in the entity's settings, Home Assistant plays the stream
   through ffmpeg to turn the picture, and the talk-back track does not survive
@@ -1158,7 +1178,7 @@ Custom Title Overlay | Shows or hides the custom text overlay (group 1, which `s
 ## Lights
 Light |  Description |
 :------------ | :------------ |
-Infrared | Turns on/off the infrared light. Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state. On a dual-light camera set to Smart Dual Light the camera decides the infrared light itself and ignores this setting, so turning it on or off is refused with a message and nothing is sent: set **Illumination mode** to Infrared first.
+Infrared | Turns on/off the infrared light. Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state. On a dual-light camera set to Smart Dual Light the camera decides the infrared light itself and ignores this setting, so turning it on or off is refused with a message and nothing is sent: set **Illumination mode** to Infrared first. On a camera whose Profile Management is set to Day/Night, the camera does not say which profile it is on, so a change is written to both the Day and Night profiles, and the Night one is shown.
 Illuminator | If the camera has one, turns on/off the illuminator light (white light). Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state.
 Security | If the camera has one, turns on/off the security light (red/blue flashing light). This light stays on for 10 to 15 seconds before the camera auto turns it off.
 
@@ -1181,7 +1201,7 @@ Firmware Version | The firmware the device reports. Also shown on the device pag
 Serial Number | The serial the device reports. On an NVR every channel reports the recorder's serial, because every channel is the same physical box
 License Plate | The last recognized license plate reported by the camera's ANPR/Traffic AI, including attributes for confidence, vehicle type, vehicle color, brand/logo, model/series, and direction
 Last recognized face | The name of the last person the device's face recognition matched, with the database, similarity and what it saw as attributes. Created only on channels with FaceRecognition selected. See [Face recognition](#face-recognition)
-Profile | Which day/night lighting profile the camera is using right now. Useful because a camera can change profile by itself, and the illuminator and infrared settings are stored per profile
+Profile | Which day/night lighting profile the camera is using right now. Useful because a camera can change profile by itself, and the illuminator and infrared settings are stored per profile. A camera whose Profile Management is set to Day/Night does not report which of the two it is on, and this can read Day there at night
 
 ## Selects
 
