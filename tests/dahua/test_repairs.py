@@ -108,7 +108,9 @@ async def test_repeated_failures_raise_one_card(hass, monkeypatch):
     issue = _issue(hass, ISSUE_UNREACHABLE)
     assert issue is not None
     assert issue.severity == ir.IssueSeverity.WARNING
-    assert issue.is_fixable is False
+    # Fixable for its "check now" button, and the flow finds the host by this.
+    assert issue.is_fixable is True
+    assert issue.data == {"address": ADDRESS}
 
 
 async def test_eight_channels_of_one_nvr_get_one_card_not_eight(hass, monkeypatch):

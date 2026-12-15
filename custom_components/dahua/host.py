@@ -489,6 +489,36 @@ async def _async_probe_tcp(address: str, port: int, timeout: float = 5.0) -> boo
                 pass
 
 
+async def _async_probe_http(
+    address: str, port: int, use_https: bool, timeout: float = 5.0
+) -> bool:
+    """Does a web server answer here? No credentials, so it costs no login.
+
+    What tells a wedged Dahua from a working one that refused one account or one
+    channel. A wedged one accepts the connection and never sends a byte. Any
+    status counts, so this reads the first bytes off the socket and no further:
+    one firmware's replies are ones no HTTP client will parse (#1176).
+    """
+    writer = None
+    try:
+        async with asyncio.timeout(timeout):
+            reader, writer = await asyncio.open_connection(
+                address, port, ssl=SSL_CONTEXT if use_https else None
+            )
+            host = f"[{address}]" if ":" in address else address
+            writer.write(
+                f"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode()
+            )
+            await writer.drain()
+            return await reader.readexactly(5) == b"HTTP/"
+    except Exception:  # pylint: disable=broad-except
+        return False
+    finally:
+        if writer is not None:
+            # Not waited for: a wedged device need not finish closing either.
+            writer.close()
+
+
 async def _async_evaluate_host(hass: HomeAssistant, address: str) -> None:
     """Decide which card, if any, this host has earned.
 
@@ -548,11 +578,16 @@ async def _async_evaluate_host(hass: HomeAssistant, address: str) -> None:
             hass,
             DOMAIN,
             unreachable_id,
-            is_fixable=False,
+            # Fixable for its "check now" button, not because anything here can
+            # repair a device: the card clears itself on the first poll the
+            # device answers, and the backoff can put that poll a quarter of an
+            # hour after the device came back. See CheckAgainRepairFlow.
+            is_fixable=True,
             severity=ir.IssueSeverity.WARNING,
             translation_key="device_unreachable",
             translation_placeholders=placeholders,
             learn_more_url="https://github.com/rroller/dahua#debugging",
+            data={"address": address},
         )
 
 
