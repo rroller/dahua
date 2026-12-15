@@ -127,9 +127,9 @@ async def _async_bring_back(hass: HomeAssistant, entries: list, channels: list) 
     backed off on its own failures and only its own success restores its
     interval, so without this a recorder's other channels stay unavailable
     until their next backed-off poll, up to POLL_BACKOFF_CAP away. `entries`
-    are the others on an open port that have not just failed: their channels
-    are refreshed, and one still waiting to be set up is set up now. One at a
-    time for the reason RELOAD_STAGGER_SECONDS exists.
+    are the others on an open port that have not failed or shared a refused
+    login: their channels are refreshed, and one still waiting to be set up
+    is set up now. Each waits its turn, spaced by RELOAD_STAGGER_SECONDS.
     """
     from . import entry_coordinators
 
@@ -277,7 +277,9 @@ class CheckAgainRepairFlow(RepairsFlow):
                     [
                         other
                         for other in reachable
-                        if other is not entry and other.entry_id not in failed
+                        if other is not entry
+                        and other.entry_id not in failed
+                        and _entry_login(other) not in refused
                     ],
                     channels,
                 ),

@@ -488,6 +488,32 @@ async def test_a_refused_login_is_not_sent_again_for_its_other_entries(
     assert sum(channel.refreshes for channel in channels) == 1
 
 
+@pytest.mark.parametrize("waiting", [False, True])
+async def test_background_recovery_skips_a_previously_refused_login(
+    hass, monkeypatch, scheduled, waiting
+):
+    wrong, working = FakeCoordinator(answers=False), FakeCoordinator(answers=True)
+    wrong.refused_for = _entry(hass, coordinators=[wrong], password="old")
+    healthy = _entry(hass, coordinators=[working], serial=1)
+    sibling = FakeCoordinator(answers=False)
+    sibling.refused_for = _entry(hass, coordinators=[sibling], serial=2, password="old")
+    if waiting:
+        sibling.refused_for.mock_state(hass, ConfigEntryState.SETUP_RETRY)
+    later = FakeCoordinator(answers=True)
+    _entry(hass, coordinators=[later], serial=3)
+    await _raise_card(hass, monkeypatch, healthy)
+    _port(monkeypatch, True)
+
+    result = await _flow(hass).async_step_confirm({})
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert result["type"] == "create_entry"
+    assert _card(hass) is None
+    assert wrong.refreshes == working.refreshes == later.refreshes == 1
+    assert sibling.refreshes == 0
+    assert scheduled == []
+
+
 async def test_the_same_account_on_another_port_is_still_tried(hass, monkeypatch):
     """Another port is another device, and may well accept it."""
     wrong, working = FakeCoordinator(answers=False), FakeCoordinator(answers=True)
