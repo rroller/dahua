@@ -48,7 +48,7 @@ async def test_one_endpoint_keeps_the_fresh_camera_peer_not_the_cached_one(
         assert params == {"name": "VideoInMode"}
         return {"table": deepcopy(table)}
 
-    async def write(name, wanted, *, channel):
+    async def write(name, wanted):
         assert name == "VideoInMode"
         assert wanted[channel]["Mode"] == 1
         table[:] = deepcopy(wanted)

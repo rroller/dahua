@@ -683,14 +683,37 @@ async def test_a_refusal_is_not_learnt_when_the_reply_leaves_out_the_day_profile
     assert not _v2_refused(coordinator)
 
 
-async def test_day_in_smart_dual_light_does_not_stop_a_write_night_can_use():
-    """Infrared is for the dark, and Night is the profile the light shows."""
-    device, coordinator = _switching("AIMode", "InfraredMode")
+@pytest.mark.parametrize("scheme_changed_since_poll", [False, True])
+@pytest.mark.parametrize("wanted", ["Manual", "Off"])
+async def test_day_in_smart_dual_light_reports_partial_change(
+    scheme_changed_since_poll, wanted
+):
+    """Both profiles can echo the write even though Day still holds the emitter."""
+    polled_day = "InfraredMode" if scheme_changed_since_poll else "AIMode"
+    device, coordinator = _switching(polled_day, "InfraredMode")
+    if scheme_changed_since_poll:
+        device.switch_to("AIMode")
+    starting_mode = "Off" if wanted == "Manual" else "Manual"
+    day = "table.Lighting_V2[0][0][0].Mode"
+    night = "table.Lighting_V2[0][1][0].Mode"
+    for data in (device.data, coordinator.data):
+        data[day] = data[night] = starting_mode
 
-    await async_write_infrared_mode(coordinator, "Manual", 100)
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_write_infrared_mode(coordinator, wanted, 100)
 
-    assert device.data["table.Lighting_V2[0][1][0].Mode"] == "Manual"
-    assert device.data["table.Lighting_V2[0][0][0].Mode"] == "Manual"
+    assert caught.value.translation_key == "infrared_profile_held_by_lighting_scheme"
+    assert caught.value.translation_placeholders == {
+        "device": "Driveway",
+        "wanted": wanted,
+        "scheme": "AIMode",
+    }
+    assert device.v2_writes == [
+        (0, wanted, 100, "1", 0, "MiddleLight"),
+        (0, wanted, 100, "0", 0, "MiddleLight"),
+    ]
+    assert device.data[day] == device.data[night] == wanted
+    assert not _v2_refused(coordinator)
 
 
 async def test_night_in_smart_dual_light_is_refused_before_anything_is_sent():

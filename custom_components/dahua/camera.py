@@ -647,7 +647,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
                 vol.Required("mode"): vol.In(
                     ["On", "on", "Off", "off", "Auto", "auto"]
                 ),
-                vol.Optional("brightness", default=100): vol.All(
+                # No default, so the method can tell a level that was asked for
+                # from one that was not.
+                vol.Optional("brightness"): vol.All(
                     vol.Coerce(int), vol.Range(min=0, max=100)
                 ),
             },
@@ -1216,21 +1218,48 @@ class DahuaCamera(DahuaBaseEntity, Camera):
             level_given=level_given,
         )
 
-    async def async_set_illuminator_mode(self, mode: str, brightness: int):
+    async def async_set_illuminator_mode(
+        self, mode: str, brightness: int | None = None
+    ):
         """Handles SERVICE_SET_ILLUMINATOR_MODE: illuminator mode and brightness.
 
         Uses the same resolved light index and brightness bank as the light
         entity, so the service and the toggle address the same physical light.
+
+        And the same two rows on a camera that switches between Day and Night by
+        itself: Auto handed back to Day alone leaves the light on at night.
+        Each keeps its own level there unless one was asked for.
+
+        Every row in one turn, shared with the light entity: two of these calls
+        overlapping left Day off and Night on, and both said they had worked.
         """
         channel = self._logical_channel
-        await self._coordinator.client.async_set_lighting_v2_mode(
-            channel,
-            mode,
-            brightness,
-            self._coordinator.get_profile_mode(),
-            self._coordinator.get_illuminator_index(),
-            self._coordinator.get_illuminator_bank(),
-        )
+        coordinator = self._coordinator
+        async with coordinator.illuminator_lock(channel):
+            rows = [
+                (
+                    coordinator.get_profile_mode(),
+                    coordinator.get_illuminator_index(),
+                    coordinator.get_illuminator_bank(),
+                )
+            ]
+            # The coordinator's rows are its own channel's, and the SDT4E425's
+            # second sensor is an entity on another.
+            if channel == coordinator.get_channel():
+                other = coordinator.get_illuminator_other_row()
+                if other is not None:
+                    rows.append(other)
+            for profile, index, bank in rows:
+                level = 100 if brightness is None else brightness
+                if brightness is None and len(rows) > 1:
+                    held = coordinator.data.get(
+                        f"table.Lighting_V2[{channel}][{profile}][{index}]"
+                        f".{bank}[0].Light"
+                    )
+                    level = held if held not in (None, "") else level
+                await coordinator.client.async_set_lighting_v2_mode(
+                    channel, mode, level, profile, index, bank
+                )
         await self._coordinator.async_refresh()
 
     async def async_ptz_move(self, direction: str, speed: int, duration: float):

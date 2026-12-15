@@ -142,28 +142,24 @@ async def _async_scheme_holding_infrared(coordinator) -> str | None:
     return scheme_holding_infrared(fresh, channel, profile)
 
 
-def _refreshed_scheme_holding_infrared(coordinator) -> str | None:
-    """The same question, asked of the poll that followed a write.
-
-    Costs no request: the refresh the check already makes reads the scenes.
-    Judged whether or not that reading is current; the caller asks that.
-    """
-    row = coordinator.get_infrared_v2_row()
-    if row is None:
-        return None
-    return scheme_holding_infrared(coordinator.data, coordinator.get_channel(), row[0])
-
-
-def _refreshed_scheme_is_known(coordinator) -> bool:
-    """Whether that poll said what mode the row's profile is in.
-
-    A poll can read the table and still leave the profile out, and then it is
-    no more evidence than one that could not read it.
-    """
-    row = coordinator.get_infrared_v2_row()
-    return row is None or _scheme_is_known(
-        coordinator.data, coordinator.get_channel(), row[0]
-    )
+def _refreshed_schemes(coordinator, rows: list) -> tuple[bool, str | None]:
+    """Read the current schemes for the profiles the write targeted."""
+    if not coordinator.lighting_scheme_is_current():
+        return False, None
+    profiles = [profile for profile, _index, _bank in rows]
+    if not profiles:
+        row = coordinator.get_infrared_v2_row()
+        if row is None:
+            return True, None
+        profiles = [row[0]]
+    channel = coordinator.get_channel()
+    data = coordinator.data
+    known = all(_scheme_is_known(data, channel, profile) for profile in profiles)
+    for profile in profiles:
+        holding = scheme_holding_infrared(data, channel, profile)
+        if holding is not None:
+            return known, holding
+    return known, None
 
 
 async def _async_scheme_behind_a_refusal(coordinator) -> tuple[bool, str | None]:
@@ -490,16 +486,15 @@ async def async_write_infrared_mode(
         # Light a match does not mean the light moved, and a mismatch does not
         # mean this path is broken. Only a current reading may refuse: an old
         # `AIMode` would otherwise be held against somebody who has just left it.
-        scheme_is_current = (
-            coordinator.lighting_scheme_is_current()
-            and _refreshed_scheme_is_known(coordinator)
-        )
-        holding = _refreshed_scheme_holding_infrared(coordinator)
-        if mode != "Auto" and scheme_is_current and holding is not None:
-            # Its own message, because the first one says nothing was sent.
+        scheme_is_known, holding = _refreshed_schemes(coordinator, rows)
+        if mode != "Auto" and holding is not None:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
-                translation_key="infrared_taken_by_lighting_scheme",
+                translation_key=(
+                    "infrared_profile_held_by_lighting_scheme"
+                    if len(rows) > 1
+                    else "infrared_taken_by_lighting_scheme"
+                ),
                 translation_placeholders={
                     "device": device,
                     "wanted": mode,
@@ -568,7 +563,7 @@ async def async_write_infrared_mode(
             reported,
             instead,
         )
-        if scheme_is_current and holding is None:
+        if scheme_is_known and holding is None:
             # Not while the camera has the emitter, which `Auto` can reach, nor
             # when the mode could not be read: the path may work under another
             # mode, and this would outlast the one it was tried under.

@@ -73,6 +73,12 @@ class _Coordinator:
             self.data[f"{BASE}.{FIELD}[0].Light"] = light
         self.generation = generation
 
+    def illuminator_lock(self, channel=None):
+        """One for the double: each of these drives a single channel."""
+        if not hasattr(self, "_illuminator_lock"):
+            self._illuminator_lock = asyncio.Lock()
+        return self._illuminator_lock
+
     def get_camera_reboot_generation(self):
         return self.generation
 

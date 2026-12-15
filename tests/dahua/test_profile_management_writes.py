@@ -81,11 +81,7 @@ async def test_actual_writer_preserves_the_reported_layout(wrap_depth):
     )
 
     assert await _client(rpc).async_set_profile_management(0, "schedule") == "schedule"
-    rpc.set_config.assert_awaited_once_with(
-        "VideoInMode",
-        wanted,
-        channel=0,
-    )
+    rpc.set_config.assert_awaited_once_with("VideoInMode", wanted)
     assert before == _table_with_wrap_depth(wrap_depth)
 
 
@@ -119,7 +115,7 @@ async def test_actual_writer_preserves_the_other_channel_and_unknown_fields():
         set_config=AsyncMock(),
     )
     assert await _client(rpc).async_set_profile_management(1, "schedule") == "schedule"
-    rpc.set_config.assert_awaited_once_with("VideoInMode", wanted, channel=1)
+    rpc.set_config.assert_awaited_once_with("VideoInMode", wanted)
     assert rpc.get_config.await_args_list[0].args == ({"name": "VideoInMode"},)
     assert rpc.get_config.await_count == 2
     assert before == _table()
@@ -163,8 +159,8 @@ async def test_legacy_day_night_write_cannot_be_lost_behind_a_table_write():
             await release_table_write.wait()
         return {"table": snapshot}
 
-    async def write(name, wanted, *, channel):
-        assert (name, channel) == ("VideoInMode", 1)
+    async def write(name, wanted):
+        assert name == "VideoInMode"
         table[:] = deepcopy(wanted)
 
     async def cgi(url, *args):
@@ -246,10 +242,10 @@ async def test_poll_discovers_the_selector_when_the_mode_shape_becomes_supported
 async def test_profile_management_readback_can_change_physical_nesting():
     before = [[[{"Mode": 0, "Config": [2], "Future": {"keep": 7}}]]]
     written = [[[{"Mode": 1, "Config": [0, 1], "Future": {"keep": 7}}]]]
-    readback = [{"Mode": 1, "Config": [0, 1], "Future": {"keep": 7}}]
+    readback = [[{"Mode": 1, "Config": [0, 1], "Future": {"keep": 7}}]]
     rpc = SimpleNamespace(
         get_config=AsyncMock(side_effect=[{"table": before}, {"table": readback}]),
         set_config=AsyncMock(),
     )
     assert await _client(rpc).async_set_profile_management(0, "schedule") == "schedule"
-    rpc.set_config.assert_awaited_once_with("VideoInMode", written, channel=0)
+    rpc.set_config.assert_awaited_once_with("VideoInMode", written)

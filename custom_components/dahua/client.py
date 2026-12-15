@@ -49,6 +49,7 @@ from .profile import (
     resolve_profile_management_table,
     resolve_profile_schedule_table,
     resolve_video_in_mode_table_owner,
+    video_in_mode_row_depth,
 )
 from .rpc2 import RPC2_LOGIN_METHOD, DahuaRpc2Client, Rpc2MethodRefused
 
@@ -1730,6 +1731,18 @@ def _assign_rpc2_field(table, address: str, value) -> None:
     for step in steps[:-1]:
         node = node[step]
     node[steps[-1]] = value
+
+
+def _row_came_back_deeper(before, after, channel: int) -> bool:
+    """Whether a VideoInMode write left one channel's row deeper than it was.
+
+    That is what a write scoped to a channel does to a host-wide table (#1275).
+    Depth is compared rather than required to be zero, so a camera that really
+    reports its rows wrapped is not made to fail every write.
+    """
+    was = video_in_mode_row_depth(before, channel)
+    now = video_in_mode_row_depth(after, channel)
+    return was is not None and (now is None or now > was)
 
 
 def flatten_rpc2_config(
@@ -5805,7 +5818,10 @@ class DahuaClient:
                 wanted = profile_schedule_table_with_times(
                     table, channel, requested_day, requested_night
                 )
-                await client.set_config("VideoInMode", wanted, channel=channel)
+                # No `channel`: this is the host-wide table that was just read.
+                # Naming a channel makes the whole list that channel's value,
+                # nesting it one level deeper on every write (#1275).
+                await client.set_config("VideoInMode", wanted)
                 readback = await client.get_config({"name": "VideoInMode"})
                 back = readback.get("table")
                 if back is None:
@@ -5822,6 +5838,12 @@ class DahuaClient:
                 ):
                     raise RuntimeError(
                         "The camera did not apply the requested Profile Schedule"
+                    )
+                # The resolver looks through wrappers, so the values alone
+                # cannot tell a write that nested the row from a good one.
+                if _row_came_back_deeper(table, back, channel):
+                    raise RuntimeError(
+                        "The camera returned VideoInMode nested after the write"
                     )
                 return actual
 
@@ -5847,7 +5869,8 @@ class DahuaClient:
                     raise ConnectionError("VideoInMode did not return a table")
 
                 wanted = profile_management_table_with_option(table, channel, option)
-                await client.set_config("VideoInMode", wanted, channel=channel)
+                # Host-wide table, so no `channel` (#1275).
+                await client.set_config("VideoInMode", wanted)
 
                 readback = await client.get_config({"name": "VideoInMode"})
                 back = readback.get("table")
@@ -5861,6 +5884,11 @@ class DahuaClient:
                 if got != option:
                     raise ConnectionError(
                         f"VideoInMode accepted {option!r} but read back {got!r}"
+                    )
+                # As for the Schedule write: right values, wrong shape (#1275).
+                if _row_came_back_deeper(table, back, channel):
+                    raise ConnectionError(
+                        "The camera returned VideoInMode nested after the write"
                     )
                 return got
 
