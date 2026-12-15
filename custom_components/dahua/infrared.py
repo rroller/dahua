@@ -488,13 +488,19 @@ async def async_write_infrared_mode(
         # `AIMode` would otherwise be held against somebody who has just left it.
         scheme_is_known, holding = _refreshed_schemes(coordinator, rows)
         if mode != "Auto" and holding is not None:
+            if len(rows) > 1:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="infrared_profile_held_by_lighting_scheme",
+                    translation_placeholders={
+                        "device": device,
+                        "wanted": mode,
+                        "scheme": holding,
+                    },
+                )
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
-                translation_key=(
-                    "infrared_profile_held_by_lighting_scheme"
-                    if len(rows) > 1
-                    else "infrared_taken_by_lighting_scheme"
-                ),
+                translation_key="infrared_taken_by_lighting_scheme",
                 translation_placeholders={
                     "device": device,
                     "wanted": mode,
