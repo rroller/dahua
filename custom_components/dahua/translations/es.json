@@ -58,7 +58,7 @@
             },
             "reconfigure": {
                 "title": "Conexión del Dispositivo Dahua",
-                "description": "Actualiza cómo se conecta Home Assistant a este dispositivo. Las credenciales no cambiarán; para actualizarlas, usa la reautenticación.",
+                "description": "Actualiza cómo se conecta Home Assistant a este dispositivo. El usuario y la contraseña no cambiarán. Si el dispositivo empieza a rechazarlos, Home Assistant pedirá unos nuevos por sí mismo.",
                 "data": {
                     "address": "Dirección",
                     "port": "Puerto",
@@ -99,7 +99,7 @@
         },
         "abort": {
             "single_instance_allowed": "Solo se permite una instancia.",
-            "already_configured": "Esa cámara y ese canal ya están agregados. Para cambiar la dirección o el puerto, usa Configurar en la entrada existente. Para cambiar la contraseña, usa la reautenticación en lugar de agregarla otra vez.",
+            "already_configured": "Esa cámara y ese canal ya están agregados, así que no hace falta agregarlos otra vez. Para cambiar la dirección o el puerto, usa Reconfigurar en la entrada existente. Si la contraseña ha cambiado, Home Assistant pedirá la nueva por sí mismo cuando el dispositivo haya rechazado la anterior unas cuantas veces.",
             "reauth_successful": "Credenciales actualizadas correctamente.",
             "reconfigure_successful": "Configuración de conexión actualizada.",
             "channel_not_added": "No se pudo agregar ese canal. En Ajustes encontrarás un aviso de reparación que indica cuál es y el motivo."

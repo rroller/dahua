@@ -59,7 +59,7 @@
             },
             "reconfigure": {
                 "title": "Dahua device connection",
-                "description": "Update how Home Assistant reaches this device. Credentials are unchanged; use re-authentication for those.",
+                "description": "Update how Home Assistant reaches this device. The username and password stay as they are. If the device starts refusing them, Home Assistant asks for new ones by itself.",
                 "data": {
                     "address": "Address",
                     "port": "Port",
@@ -100,7 +100,7 @@
         },
         "abort": {
             "single_instance_allowed": "Only a single instance is allowed.",
-            "already_configured": "That camera and channel are already added. To change its address or port use Configure on the existing entry, and to change its password use re-authentication, rather than adding it again.",
+            "already_configured": "That camera and channel are already added, so there is no need to add it again. To change its address or port, use Reconfigure on the existing entry. If its password has changed, Home Assistant asks for the new one by itself once the device has refused the old one a few times.",
             "reauth_successful": "Re-authentication was successful.",
             "reconfigure_successful": "Connection settings updated",
             "channel_not_added": "That channel could not be added. A repair notice in Settings says which one and why."
