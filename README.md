@@ -90,8 +90,9 @@ phones; the rest is optional.
 
 **Optional: open the snapshot when you tap the alert.** Without this, a tap opens the
 live camera. With it, a tap opens the picture that alert was about, with a button for
-the live camera and a list of earlier alerts by day. A blueprint cannot install a
-dashboard page, so it takes a few steps:
+the live camera and a list of earlier alerts by day. Tap the picture to zoom in on it,
+and swipe to go through the others. A blueprint cannot install a dashboard page, so it
+takes a few steps:
 
 1. Save [person-alert-card.js](https://raw.githubusercontent.com/rroller/dahua/main/dashboard/person-alert-card.js)
    in `/config/www/`. If you had to create the `www` folder, restart Home Assistant.
