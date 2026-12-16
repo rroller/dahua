@@ -1,0 +1,138 @@
+blueprint:
+  name: Person alert with a snapshot (Dahua)
+  description: >-
+    Sends your phone a picture when a Dahua camera sees a person.
+
+
+    Pick the camera and one or more phones. The camera has to tell people
+    apart from other movement, and **SmartMotionHuman** has to be among the
+    events selected for it in the Dahua integration. Some older cameras call
+    any movement a person, so check a few alerts before relying on them.
+
+
+    Each alert saves a picture in Home Assistant's media folder, named
+    `person_<camera>_<date>_<time>.jpg`. Nothing deletes them; the README shows
+    how to.
+
+
+    Tapping the alert opens the live camera, or the snapshot itself if you
+    install the optional snapshot page described in the README.
+  domain: automation
+  homeassistant:
+    min_version: 2026.8.0
+  input:
+    camera:
+      name: Camera
+      description: The camera to watch and to take the picture from.
+      selector:
+        entity:
+          filter:
+            - integration: dahua
+              domain: camera
+    phones:
+      name: Phones
+      description: One or more phones or tablets with the Home Assistant app.
+      selector:
+        device:
+          multiple: true
+          filter:
+            - integration: mobile_app
+    smallest:
+      name: Ignore anything shorter than
+      description: >-
+        As a percentage of the picture's height, to leave out cats and other
+        small things a camera takes for a person. 0 lets everything through.
+        Only works where the camera says how big the thing it saw was; an
+        event without a size always alerts.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 50
+          step: 0.5
+          unit_of_measurement: "%"
+    quiet:
+      name: Minutes between alerts
+      default: 2
+      selector:
+        number:
+          min: 0
+          max: 120
+          step: 1
+          unit_of_measurement: min
+    page:
+      name: Snapshot page (optional)
+      description: >-
+        The address of this camera's page if you installed the snapshot page,
+        for example `/person-alerts/driveway`. Leave it empty to have a tap
+        open the live camera.
+      default: ""
+      selector:
+        text:
+
+mode: single
+max_exceeded: silent
+
+variables:
+  camera: !input camera
+  smallest: !input smallest
+  page: !input page
+
+triggers:
+  - trigger: event
+    event_type: dahua_event_received
+
+# The two event streams spell these keys differently: action/data on one,
+# Action/Data on the other. A camera either names a person itself
+# (SmartMotionHuman) or puts one in a line or region event.
+conditions:
+  - condition: template
+    value_template: >-
+      {% set event = trigger.event.data %}
+      {% set payload = event.get('data', event.get('Data')) %}
+      {% set payload = payload if payload is mapping else {} %}
+      {% set seen = payload.get('Object') %}
+      {% set seen = seen if seen is mapping else {} %}
+      {% set box = seen.get('BoundingBox') %}
+      {% set sized = box is list and box | count == 4 %}
+      {% set person = event.get('Code') == 'SmartMotionHuman' or (
+        event.get('Code') in ['CrossLineDetection', 'CrossRegionDetection']
+        and seen.get('ObjectType') | string | lower == 'human') %}
+      {{ person
+        and event.get('device_id') == device_id(camera)
+        and event.get('action', event.get('Action')) in ['Start', 'Pulse']
+        and (not sized or (box[3] - box[1]) / 8192 * 100 >= smallest | float(0)) }}
+
+actions:
+  - variables:
+      place: "{{ device_attr(device_id(camera), 'name_by_user') or device_attr(device_id(camera), 'name') }}"
+      file: "person_{{ place | slugify }}_{{ now().strftime('%Y%m%d_%H%M%S') }}.jpg"
+      live: "entityId:{{ camera }}"
+      tap: "{{ page ~ '?file=' ~ file if page else live }}"
+  - action: camera.snapshot
+    continue_on_error: true
+    target:
+      entity_id: !input camera
+    data:
+      filename: "/media/{{ file }}"
+  - repeat:
+      for_each: !input phones
+      sequence:
+        - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+          continue_on_error: true
+          data:
+            title: "Person at {{ place }}"
+            message: "Seen at {{ now().strftime('%H:%M:%S') }}"
+            data:
+              image: "/media/local/{{ file }}"
+              ttl: 0
+              priority: high
+              channel: Person alerts
+              clickAction: "{{ tap }}"
+              url: "{{ tap }}"
+              actions:
+                - action: URI
+                  title: Live view
+                  uri: "{{ live }}"
+  - delay:
+      minutes: !input quiet

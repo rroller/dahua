@@ -62,6 +62,61 @@ Pressed** sensor turns on, as many times as you set. See
 
 [![Import the blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frroller%2Fdahua%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fdahua%2Fdoorbell_chime.yaml)
 
+### Person alert with a snapshot
+
+Sends your phone a picture when a camera sees a person. Pick the camera and the
+phones; the rest is optional.
+
+[![Import the blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frroller%2Fdahua%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fdahua%2Fperson_alert.yaml)
+
+- **The camera has to recognise people.** Select **SmartMotionHuman** in its event
+  list; [Smart Motion is derived from the IVS event](#smart-motion-is-derived-from-the-ivs-event)
+  says which cameras that works on. Some older cameras call any movement a person,
+  so check a few alerts before relying on them.
+- **Ignore anything shorter than** leaves out cats. On one driveway camera, a cat
+  measured up to 12% of the picture's height and people 14.6% or more, so 13% kept
+  them apart. Yours depends on where the camera is. It can also leave out a person
+  who is mostly hidden.
+- **Pictures are kept until you delete them.** They go in Home Assistant's media
+  folder as `person_<camera>_<date>_<time>.jpg`. To delete those older than 30 days,
+  add this to `configuration.yaml`, restart, and run
+  `shell_command.delete_old_person_snapshots` from a daily automation:
+
+  ```yaml
+  shell_command:
+    delete_old_person_snapshots: >-
+      find /media -maxdepth 1 -type f -name 'person_*_????????_??????.jpg' -mmin +43200 -delete
+  ```
+
+**Optional: open the snapshot when you tap the alert.** Without this, a tap opens the
+live camera. With it, a tap opens the picture that alert was about, with a button for
+the live camera and a list of earlier alerts by day. A blueprint cannot install a
+dashboard page, so it takes a few steps:
+
+1. Save [person-alert-card.js](https://raw.githubusercontent.com/rroller/dahua/main/dashboard/person-alert-card.js)
+   in `/config/www/`. If you had to create the `www` folder, restart Home Assistant.
+2. Under **Settings > Dashboards > ⋮ > Resources**, add
+   `/local/person-alert-card.js` as a JavaScript module.
+3. Add a dashboard with the address `person-alerts`, and give it this in the raw
+   configuration editor, with one view for each camera:
+
+   ```yaml
+   views:
+     - title: Driveway
+       path: driveway
+       type: panel
+       cards:
+         - type: custom:person-alert-card
+           name: Driveway
+           camera: camera.driveway_main
+           prefix: person_driveway_
+   ```
+
+   `prefix` is the start of that camera's picture names, up to the date.
+4. In the automation, set **Snapshot page** to `/person-alerts/driveway`.
+
+Measured with the Android app. The iPhone app has not been tried.
+
 ## Installation
 
 If you want live-streaming, make sure to add the following to your config.yaml:
