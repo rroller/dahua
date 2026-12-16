@@ -201,3 +201,62 @@ async def test_a_refused_find_still_destroys_the_finder():
         await client.async_find_recordings(0, "s", "e")
 
     assert "mediaFileFind.destroy" in client._session.methods
+
+
+def _finder(find, *pages):
+    """A finder that answers `find`, then each of `pages`, then nothing."""
+    left = list(pages)
+    return _client(
+        {
+            "mediaFileFind.factory.create": {"result": 3},
+            "mediaFileFind.findFile": find,
+            "mediaFileFind.findNextFile": lambda: (
+                left.pop(0)
+                if left
+                else {"result": True, "params": {"found": 0, "infos": None}}
+            ),
+            "mediaFileFind.close": {"result": True},
+            "mediaFileFind.destroy": {"result": True},
+        }
+    )
+
+
+# As a DHI-NVR5464 answers for a day it did not record, and the code in #1283.
+NOTHING_RECORDED = {"result": False, "error": {"code": 285409284, "message": ""}}
+NOT_ALLOWED = {
+    "result": False,
+    "error": {"code": 285278249, "message": "Authority:check failure."},
+}
+
+
+async def test_a_day_with_nothing_recorded_is_an_empty_list():
+    """The README says an empty day opens to an empty folder (#1283)."""
+    client = _finder(NOTHING_RECORDED)
+
+    assert await client.async_find_recordings(0, "s", "e") == []
+    assert client._session.methods[-1] == "mediaFileFind.destroy"
+
+
+async def test_a_refused_first_page_is_not_an_empty_day():
+    """findFile said there are files, so an empty folder would be a lie (#1283)."""
+    client = _finder({"result": True}, NOT_ALLOWED)
+
+    with pytest.raises(Rpc2MethodRefused) as refused:
+        await client.async_find_recordings(0, "s", "e")
+
+    assert refused.value.code == 285278249
+    assert "findNextFile" in str(refused.value)
+    assert client._session.methods[-1] == "mediaFileFind.destroy"
+
+
+async def test_a_first_page_that_says_nothing_is_recorded_is_an_empty_list():
+    client = _finder({"result": True}, NOTHING_RECORDED)
+
+    assert await client.async_find_recordings(0, "s", "e") == []
+
+
+async def test_a_later_refusal_keeps_the_files_already_listed():
+    page = {"result": True, "params": {"found": 1, "infos": [R1]}}
+    client = _finder({"result": True}, page, NOT_ALLOWED)
+
+    assert await client.async_find_recordings(0, "s", "e") == [R1]

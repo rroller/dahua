@@ -22,7 +22,7 @@ import time
 from datetime import timedelta
 
 from homeassistant.components.camera import DynamicStreamSettings
-from homeassistant.components.media_player import MediaClass, MediaType
+from homeassistant.components.media_player import BrowseError, MediaClass, MediaType
 from homeassistant.components.media_source import (
     BrowseMediaSource,
     MediaSource,
@@ -49,6 +49,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.dahua import entry_coordinators
 
 from .const import DOMAIN
+from .rpc2 import Rpc2MethodRefused
 
 _LOGGER = logging.getLogger(__package__)
 
@@ -275,11 +276,18 @@ class DahuaMediaSource(MediaSource):
         coordinator = self._coordinator(entry_id, channel)
         if coordinator is None:
             raise Unresolvable("Dahua device for '{0}' is not loaded".format(entry_id))
-        records = await coordinator.client.async_find_recordings(
-            channel,
-            "{0} 00:00:00".format(day),
-            "{0} 23:59:59".format(day),
-            max_results=_CLIPS_PER_DAY,
-        )
+        try:
+            records = await coordinator.client.async_find_recordings(
+                channel,
+                "{0} 00:00:00".format(day),
+                "{0} 23:59:59".format(day),
+                max_results=_CLIPS_PER_DAY,
+            )
+        except Rpc2MethodRefused as refused:
+            # BrowseError is the one the media browser shows; anything else is
+            # an "Unknown error" there and a traceback in the log (#1283).
+            raise BrowseError(
+                "The device would not list its recordings: {0}".format(refused)
+            ) from refused
         self._clip_cache[key] = (now, records)
         return records
