@@ -30,7 +30,7 @@ from .infrared import (
     infrared_write_is_refused,
 )
 from .late import async_add_and_keep_watching
-from .model_profiles import is_sdt4e425
+from .model_profiles import is_h4c, uses_rpc2_presets
 from .profile import (
     PROFILE_MANAGEMENT_OPTIONS,
     PROFILE_MANAGEMENT_VALUES_BY_OPTION,
@@ -67,17 +67,25 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
         if coordinator.is_amcrest_doorbell() and coordinator.supports_security_light():
             devices.append(DahuaDoorbellLightSelect(coordinator, entry))
 
-        if is_sdt4e425(coordinator.get_model()):
+        if uses_rpc2_presets(coordinator.get_model()):
+            single_sensor = is_h4c(coordinator.get_model())
             try:
                 preset_ids = await coordinator.client.async_get_ptz_preset_ids(1)
             except Exception:
                 _LOGGER.warning(
-                    "Unable to enumerate SDT4E425 presets through RPC2", exc_info=True
+                    "Unable to enumerate camera presets through RPC2", exc_info=True
                 )
-                preset_ids = []
+                # On an H4C, offer ten rather than none until the next reload: a
+                # camera slow at startup still has its presets, and the press
+                # goes over RPC2 whichever list it came from.
+                preset_ids = None if single_sensor else []
             devices.append(
                 DahuaCameraPresetPositionSelect(
-                    coordinator, entry, preset_ids=preset_ids, rpc2_channel=1
+                    coordinator,
+                    entry,
+                    preset_ids=preset_ids,
+                    rpc2_channel=1,
+                    single_sensor=single_sensor,
                 )
             )
         elif coordinator.is_indoor_monitor_without_video():
@@ -508,6 +516,10 @@ class DahuaCameraPresetPositionSelect(DahuaBaseEntity, SelectEntity):
 
     _attr_translation_key = "preset_position"
 
+    # Presets over RPC2 on a camera with one sensor: the same entity it always
+    # had, under the same unique_id, still reading its position from the poll.
+    _single_sensor = False
+
     def __init__(
         self,
         coordinator: DahuaDataUpdateCoordinator,
@@ -515,12 +527,18 @@ class DahuaCameraPresetPositionSelect(DahuaBaseEntity, SelectEntity):
         *,
         preset_ids: list[int] | None = None,
         rpc2_channel: int | None = None,
+        single_sensor: bool = False,
     ):
         DahuaBaseEntity.__init__(self, coordinator, config_entry)
         SelectEntity.__init__(self)
         self._coordinator = coordinator
         self._rpc2_channel = rpc2_channel
-        suffix = "1_preset_position" if rpc2_channel == 1 else "preset_position"
+        self._single_sensor = single_sensor
+        suffix = (
+            "1_preset_position"
+            if rpc2_channel == 1 and not single_sensor
+            else "preset_position"
+        )
         self._attr_unique_id = f"{coordinator.get_serial_number()}_{suffix}"
         if preset_ids is None:
             self._attr_options = [
@@ -541,7 +559,7 @@ class DahuaCameraPresetPositionSelect(DahuaBaseEntity, SelectEntity):
 
     @property
     def current_option(self) -> str:
-        if self._rpc2_channel is not None:
+        if self._rpc2_channel is not None and not self._single_sensor:
             # This firmware has no supported CGI position readback. Do not claim
             # a position we cannot verify.
             return "Manual"
