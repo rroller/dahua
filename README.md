@@ -521,6 +521,24 @@ Measured on a DHI-VTO2311R-WP with Home Assistant 2026.11.0 (#1162).
   backchannel in the format of the stream's own audio, and go2rtc does not
   transcode to it. With PCM (L16) at 16 kHz the call connected and nothing was
   heard at the door; after switching to G.711A it worked.
+- **With an indoor monitor (VTH), that main stream setting can break the monitor's
+  sound.** Two owners reported it: on a DHI-VTO2201F-P with a VTH2421F-P the
+  monitor's audio became unusable, and on a VTO3211D (firmware 4.400) the sound was
+  lost in both directions. Putting the main stream back to PCM fixed both
+  (#1162). On the VTO3211D, @MrCheng888 has both working: the main stream stays on
+  PCM at 16 kHz, the first sub stream is set to G.711A at 8 kHz, and talking is done
+  from the `_sub` camera entity, which is disabled until you enable it. This has been
+  reported on that one door station only.
+
+  ```
+  http://DOORBELL-ADDRESS/cgi-bin/configManager.cgi?action=setConfig&Encode[0].ExtraFormat[0].Audio.Compression=G.711A&Encode[0].ExtraFormat[0].Audio.Frequency=8000
+  ```
+
+- **The door station can undo the audio setting.** On that VTO3211D either stream
+  goes back to PCM at 16 kHz after a reboot, and the sub stream also does when the
+  indoor monitor answers a call. A DHI-VTO2111D-P-S2 goes back to PCM after a restart
+  too. G.711A then has to be set again before talking works.
+  @MrCheng888 sets it again with an automation after such a call and after a reboot.
 - **The doorbell does not cancel echo on this path**, so with the speaker loud
   the person talking hears themselves back through the doorbell's microphone.
   A headset, or muting the incoming audio while talking, avoids it.
