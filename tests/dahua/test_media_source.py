@@ -10,6 +10,7 @@ plays, and that the credentialled url never reaches a title or identifier.
 import types
 
 import pytest
+from homeassistant.components.media_player import BrowseError
 
 from custom_components.dahua import media_source as ms
 from custom_components.dahua.media_source import (
@@ -18,6 +19,8 @@ from custom_components.dahua.media_source import (
     _clip_title,
     _to_underscore,
 )
+
+from custom_components.dahua.rpc2 import Rpc2MethodRefused
 
 R1 = {
     "StartTime": "2026-10-04 12:00:00",
@@ -274,3 +277,21 @@ async def test_resolve_on_an_unloaded_device_is_unresolvable(monkeypatch):
         await source.async_resolve_media(
             _item("FILE|gone|0|2026_10_04_12_00_00|2026_10_04_13_00_00")
         )
+
+
+async def test_a_refusal_is_said_in_the_browser_and_not_remembered():
+    """Any other error is "Unknown error" in the browser (#1283)."""
+    coord = _Coord(records=[R1])
+    listed = coord.client.async_find_recordings
+
+    async def refused(*_args, **_kwargs):
+        raise Rpc2MethodRefused("findNextFile returned result=false (code=7)", code=7)
+
+    source = DahuaMediaSource(_Hass(_Entry("e1", [coord])))
+    coord.client.async_find_recordings = refused
+    with pytest.raises(BrowseError, match="would not list its recordings.*code=7"):
+        await source.async_browse_media(_item("DAY|e1|0|2026-10-04"))
+
+    coord.client.async_find_recordings = listed
+    day = await source.async_browse_media(_item("DAY|e1|0|2026-10-04"))
+    assert len(day.children) == 1
