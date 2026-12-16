@@ -13,7 +13,7 @@
  *   type: custom:person-alert-card
  *   name: Driveway
  *   camera: camera.driveway_main
- *   prefix: person_driveway_
+ *   prefix: person_driveway_main_
  */
 
 const FOLDER = "media-source://media_source/local";
@@ -322,7 +322,7 @@ class PersonAlertCard extends HTMLElement {
   /** "16 Dec, 2:39:43 pm" from a snapshot's name, or null if it is not ours. */
   _time(file, options = { day: "numeric", month: "short", ...CLOCK }) {
     const { prefix } = this._config;
-    const m = /^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)\.jpg$/.exec(
+    const m = /^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)(?:_[0-9a-z]+)?\.jpg$/.exec(
       file.startsWith(prefix) ? file.slice(prefix.length) : ""
     );
     if (!m) return null;

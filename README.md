@@ -78,14 +78,14 @@ phones; the rest is optional.
   them apart. Yours depends on where the camera is. It can also leave out a person
   who is mostly hidden.
 - **Pictures are kept until you delete them.** They go in Home Assistant's media
-  folder as `person_<camera>_<date>_<time>.jpg`. To delete those older than 30 days,
+  folder as `person_<camera entity>_<date>_<time>_<id>.jpg`. To delete those older than 30 days,
   add this to `configuration.yaml`, restart, and run
   `shell_command.delete_old_person_snapshots` from a daily automation:
 
   ```yaml
   shell_command:
     delete_old_person_snapshots: >-
-      find /media -maxdepth 1 -type f -name 'person_*_????????_??????.jpg' -mmin +43200 -delete
+      find /media -maxdepth 1 -type f -name 'person_*_????????_??????_*.jpg' -mmin +43200 -delete
   ```
 
 **Optional: open the snapshot when you tap the alert.** Without this, a tap opens the
@@ -110,10 +110,10 @@ takes a few steps:
          - type: custom:person-alert-card
            name: Driveway
            camera: camera.driveway_main
-           prefix: person_driveway_
+           prefix: person_driveway_main_
    ```
 
-   `prefix` is the start of that camera's picture names, up to the date.
+   `prefix` is `person_`, then the camera's entity name after `camera.`, then `_`.
 4. In the automation, set **Snapshot page** to `/person-alerts/driveway`.
 
 Measured with the Android app. The iPhone app has not been tried.

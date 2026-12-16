@@ -11,8 +11,8 @@ blueprint:
 
 
     Each alert saves a picture in Home Assistant's media folder, named
-    `person_<camera>_<date>_<time>.jpg`. Nothing deletes them; the README shows
-    how to.
+    `person_<camera entity>_<date>_<time>_<id>.jpg`. Nothing deletes them; the
+    README shows how to.
 
 
     Tapping the alert opens the live camera, or the snapshot itself if you
@@ -31,7 +31,9 @@ blueprint:
               domain: camera
     phones:
       name: Phones
-      description: One or more phones or tablets with the Home Assistant app.
+      description: >-
+        One or more phones or tablets with the Home Assistant app. One that
+        cannot receive notifications is skipped.
       selector:
         device:
           multiple: true
@@ -77,6 +79,7 @@ variables:
   camera: !input camera
   smallest: !input smallest
   page: !input page
+  phones: !input phones
 
 triggers:
   - trigger: event
@@ -106,7 +109,9 @@ conditions:
 actions:
   - variables:
       place: "{{ device_attr(device_id(camera), 'name_by_user') or device_attr(device_id(camera), 'name') }}"
-      file: "person_{{ place | slugify }}_{{ now().strftime('%Y%m%d_%H%M%S') }}.jpg"
+      # Two cameras can share a name but not an entity id, and two alerts can
+      # share a second but not a run's own id.
+      file: "person_{{ camera.split('.')[1] }}_{{ now().strftime('%Y%m%d_%H%M%S') }}_{{ context.id | lower }}.jpg"
       live: "entityId:{{ camera }}"
       tap: "{{ page ~ '?file=' ~ file if page else live }}"
   - action: camera.snapshot
@@ -115,8 +120,19 @@ actions:
       entity_id: !input camera
     data:
       filename: "/media/{{ file }}"
+  # An action that does not exist stops the whole run, whatever
+  # continue_on_error says. The app has a notify entity exactly when it has the
+  # action, so a phone without a working one is left out.
   - repeat:
-      for_each: !input phones
+      for_each: >-
+        {% set found = namespace(phones=[]) %}
+        {% for phone in phones %}
+          {% if device_entities(phone) | select('match', 'notify[.]')
+            | reject('is_state', 'unavailable') | list %}
+            {% set found.phones = found.phones + [phone] %}
+          {% endif %}
+        {% endfor %}
+        {{ found.phones }}
       sequence:
         - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
           continue_on_error: true

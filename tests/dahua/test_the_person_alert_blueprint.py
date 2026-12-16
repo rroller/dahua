@@ -11,9 +11,10 @@ against the footage: a cat and insects stood 448 to 992 tall on the device's
 """
 
 import asyncio
+from datetime import timedelta
+import fnmatch
 import pathlib
 import re
-from datetime import timedelta
 
 import pytest
 from homeassistant.components import automation
@@ -68,7 +69,15 @@ class _House:
             device_id=self.camera,
             config_entry=dahua,
         )
-        app = MockConfigEntry(domain="mobile_app")
+        er.async_get(hass).async_get_or_create(
+            "camera",
+            "dahua",
+            "SERIAL_4_main",
+            suggested_object_id="side_lane_main",
+            device_id=self.other,
+            config_entry=dahua,
+        )
+        self.app = app = MockConfigEntry(domain="mobile_app")
         app.add_to_hass(hass)
         self.phones = [
             devices.async_get_or_create(
@@ -78,11 +87,48 @@ class _House:
             ).id
             for name in ("My Phone", "Tablet")
         ]
+        for phone in self.phones:
+            self.can_be_notified(phone)
         self.snapshots = async_mock_service(hass, "camera", "snapshot")
         self.sent = async_mock_service(hass, "notify", "mobile_app_my_phone")
         self.sent_to_tablet = async_mock_service(hass, "notify", "mobile_app_tablet")
 
+    def can_be_notified(self, phone, state="unknown"):
+        """The notify entity the app adds along with its notify action."""
+        entity = er.async_get(self.hass).async_get_or_create(
+            "notify",
+            "mobile_app",
+            phone,
+            device_id=phone,
+            config_entry=self.app,
+        )
+        self.hass.states.async_set(entity.entity_id, state)
+
+    def phone_without_notifications(self):
+        """A phone with the app, and no notify action for it."""
+        return (
+            dr.async_get(self.hass)
+            .async_get_or_create(
+                config_entry_id=self.app.entry_id,
+                identifiers={("mobile_app", "Old Phone")},
+                name="Old Phone",
+            )
+            .id
+        )
+
     async def start(self, **inputs):
+        await self.start_each(inputs)
+
+    async def start_each(self, *automations):
+        """Start one automation made from the blueprint for each set of inputs."""
+        assert await async_setup_component(
+            self.hass,
+            automation.DOMAIN,
+            {automation.DOMAIN: [self._config(inputs) for inputs in automations]},
+        )
+        await self.hass.async_block_till_done()
+
+    def _config(self, inputs):
         blueprint = _blueprint()
         declared = blueprint.pop("blueprint")["input"]
         values = {
@@ -93,11 +139,7 @@ class _House:
         # No quiet minutes unless a test is about them: the run would still be
         # going, and async_block_till_done waits for it in real time.
         values.update({"camera": CAMERA, "phones": self.phones, "quiet": 0, **inputs})
-        config = yaml_util.substitute(blueprint, values)
-        assert await async_setup_component(
-            self.hass, automation.DOMAIN, {automation.DOMAIN: config}
-        )
-        await self.hass.async_block_till_done()
+        return yaml_util.substitute(blueprint, values)
 
     async def see(self, **event):
         self.hass.bus.async_fire(
@@ -125,7 +167,7 @@ async def test_a_person_sends_the_picture_to_every_phone(house):
     (snapshot,) = house.snapshots
     assert snapshot.data["entity_id"] == [CAMERA]
     path = snapshot.data["filename"]
-    assert re.fullmatch(r"/media/person_rear_driveway_\d{8}_\d{6}\.jpg", path)
+    assert re.fullmatch(r"/media/person_driveway_main_\d{8}_\d{6}_[0-9a-z]+\.jpg", path)
 
     (sent,) = house.sent
     assert len(house.sent_to_tablet) == 1
@@ -203,6 +245,46 @@ async def test_another_camera_of_the_same_name_does_not_alert(house):
     await house.see(**{**_crossing(), "device_id": house.other})
 
     assert house.sent == []
+
+
+async def test_cameras_of_the_same_name_keep_their_own_pictures(house, freezer):
+    """The clock is stopped, so only the names can tell the pictures apart."""
+    await house.start_each({}, {"camera": "camera.side_lane_main"})
+    await house.see(**_crossing())
+    await house.see(**{**_crossing(), "device_id": house.other})
+
+    files = [call.data["filename"] for call in house.snapshots]
+    assert [re.sub(r"_\d{8}_.*", "", file) for file in files] == [
+        "/media/person_driveway_main",
+        "/media/person_side_lane_main",
+    ]
+    images = [call.data["data"]["image"] for call in house.sent]
+    assert images == [file.replace("/media/", "/media/local/") for file in files]
+
+
+async def test_two_alerts_in_one_second_keep_their_own_pictures(house, freezer):
+    await house.start()
+    await house.see(**_crossing())
+    await house.see(**_crossing())
+
+    first, second = (call.data["filename"] for call in house.snapshots)
+    assert first != second
+    # The same up to the run's id: it is not the clock that differs.
+    assert first.rsplit("_", 1)[0] == second.rsplit("_", 1)[0]
+
+
+@pytest.mark.parametrize("left_behind", [False, True])
+async def test_a_phone_that_cannot_be_notified_does_not_stop_the_others(
+    house, left_behind
+):
+    phone = house.phone_without_notifications()
+    if left_behind:
+        # What stays of the entity once the app gives up its push token.
+        house.can_be_notified(phone, state="unavailable")
+    await house.start(phones=[phone, *house.phones])
+    await house.see(**_crossing())
+
+    assert len(house.sent) == len(house.sent_to_tablet) == 1
 
 
 async def test_something_small_is_left_out_only_when_asked(house):
@@ -288,6 +370,16 @@ def test_every_input_is_declared_and_read():
     declared = set(blueprint.pop("blueprint")["input"])
 
     assert yaml_util.extract_inputs(blueprint) == declared
+
+
+async def test_the_readmes_clean_up_finds_the_pictures(house):
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    (pattern,) = re.findall(r"find /media .* -name '([^']+)'", readme)
+    await house.start()
+    await house.see(**_crossing())
+
+    file = house.snapshots[0].data["filename"].removeprefix("/media/")
+    assert fnmatch.fnmatchcase(file, pattern)
 
 
 def test_the_readme_links_to_where_the_files_are():
