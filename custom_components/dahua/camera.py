@@ -45,7 +45,7 @@ from custom_components.dahua.client import (
 )
 from custom_components.dahua.entity import DahuaBaseEntity
 from custom_components.dahua.infrared import MODE_BY_OPTION, async_write_infrared_mode
-from custom_components.dahua.model_profiles import is_sdt4e425
+from custom_components.dahua.model_profiles import is_sdt4e425, uses_rpc2_presets
 from custom_components.dahua.rpc2 import Rpc2MethodRefused
 from custom_components.dahua.vto import CancelCallRefused
 
@@ -1277,9 +1277,9 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         await self._coordinator.async_refresh()
 
     async def async_goto_preset_position(self, position: int):
-        """Go to a preset, using RPC2 only for the SDT4E425."""
+        """Go to a preset, over RPC2 on the models whose CGI refuses it."""
         channel = self._channel_number
-        if is_sdt4e425(self._coordinator.get_model()):
+        if uses_rpc2_presets(self._coordinator.get_model()):
             await self._coordinator.client.async_goto_preset_rpc2(1, position)
         else:
             await self._coordinator.client.async_goto_preset_position(channel, position)
