@@ -17,10 +17,13 @@ from custom_components.dahua.ivs import ivs_rule_index
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 _PARAMS_UNSET = object()
 
-# How many files one findNextFile is asked for, and how many times it is
-# asked before the list is given up as endless. 5,000 files is a clip every
+# How many files one findNextFile is asked for, and how many files are read
+# before the list is given up as endless. 64 is the highest count an
+# IPC-HFW2441S-S-0280B (firmware 2.840.0000000.26.R,build:2026-02-25) accepts:
+# 65 and above answer a bare result=false with no error code, which looks
+# identical to the end of the list (#1283). 5,000 files is a clip every
 # seventeen seconds for a day.
-FIND_RECORDINGS_PAGE = 100
+FIND_RECORDINGS_PAGE = 64
 FIND_RECORDINGS_MAX_FILES = 5000
 
 # What `mediaFileFind.findFile` is refused with when the window holds no files.
