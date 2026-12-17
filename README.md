@@ -1200,6 +1200,44 @@ Infrared | Turns on/off the infrared light. Using this switch disables auto mode
 Illuminator | If the camera has one, turns on/off the illuminator light (white light). Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state. On a camera whose Profile Management is set to Day/Night, the camera does not say which profile it is on, so the light is switched in both the Day and Night profiles, and each gets its own earlier setting back when it is turned off.
 Security | If the camera has one, turns on/off the security light (red/blue flashing light). This light stays on for 10 to 15 seconds before the camera auto turns it off.
 
+### Which light control does what
+
+Up to five controls affect how a camera sees in the dark. You only get the ones your
+camera reports.
+
+Control | What it changes | What it does not do
+:------------ | :------------ | :------------
+**Illuminator** (light) | Holds the white light on until you turn it off | It reads off whenever Home Assistant is not holding it on, even if the camera has lit it by itself
+**Infrared** (light) | On sets the infrared light to stay on, off sets it to stay off | It cannot choose Auto, and it reads off while the camera is on Auto
+**Infrared Mode** (select) | The same setting as the Infrared light, with all three choices: Auto, Manual (stay on) or Off | It does not choose between infrared and white light
+**Illumination mode** (select) | Which light the camera may use: infrared, white, or Smart Dual Light, where the camera decides | It does not hold a light on
+**Day/Night Mode** (select) | Whether the picture is in colour, in black and white, or chosen by the camera | It does not change any light's setting
+
+What to use for some common jobs:
+
+- **Let the camera look after its infrared light.** Set **Infrared Mode** to Auto.
+- **Use the white light as a spotlight for a while.** Turn the **Illuminator** on, then
+  off again. On a camera with an illumination mode setting, turning it on moves the
+  camera to white light, and turning it off moves it back to the mode it had, such as
+  Smart Dual Light or infrared.
+- **Let the camera run its white light again after that**, if it has no illumination mode
+  setting. Turning the Illuminator off leaves the white light on Off there, so use
+  `dahua.set_illuminator_mode` with Auto.
+- **Control the infrared light yourself on a camera set to Smart Dual Light.** Set
+  **Illumination mode** to Infrared first. Under Smart Dual Light the camera decides, so
+  Home Assistant reports an error instead of pretending the change worked.
+
+Three things that can surprise you:
+
+- **Infrared and Infrared Mode always move together**, because they are one setting on
+  the camera. Turning the Infrared light off sets Infrared Mode to Off, not Auto, so the
+  infrared light stays off at night until you change it.
+- **Turn the Illuminator off before changing Illumination mode.** On some cameras the
+  change is refused while the Illuminator is on.
+- **On a camera with an illumination mode setting, end a spotlight by turning the
+  Illuminator off**, not with `dahua.set_illuminator_mode`. The service changes only the
+  white light's own setting. It does not put the illumination mode back.
+
 ## Binary Sensors
 Sensor |  Description |
 :------------ | :------------ |
@@ -1235,6 +1273,7 @@ Image Exposure Mode | Auto, Gain Priority or Shutter Priority. Manual exposure i
 Camera for &lt;VTO&gt; calls | On an indoor monitor (VTH), which camera its screen opens on when that VTO calls it, or `none` for the VTO's own picture. See [Indoor monitors](#indoor-monitors-vth)
 Ring tone for &lt;VTO&gt; calls | On a VTH5221D indoor monitor, the tone it rings with when that VTO calls: Ring 1 (default) or Ring 2 (telephone). See [Indoor monitors](#indoor-monitors-vth)
 Audio Source | Selects the source reported by each encoder format (Coaxial or BNC). Only shown when the device exposes that setting
+Infrared Mode | Auto, Manual or Off, for cameras with an infrared light. Auto leaves the light to the camera. It is the same setting as the Infrared light, which can only choose Manual or Off. See [Which light control does what](#which-light-control-does-what)
 Illumination mode | Selects the fill-light modes reported by the camera, such as infrared, white or smart dual light. Applies the chosen mode to every lighting scene
 
 The **Illumination mode** selector is detected independently from the
@@ -1380,6 +1419,9 @@ mode: single
 **Light the drive on motion after dark, then hand the camera back its automatic
 mode.** Turning the illuminator on switches the camera out of Auto, so the last step
 is what stops it staying that way.
+On a camera with an illumination mode setting, such as Smart Dual Light, make the last
+step `light.turn_off` on the illuminator instead. See
+[Which light control does what](#which-light-control-does-what).
 
 ```yaml
 alias: Drive light on motion
