@@ -1035,6 +1035,10 @@ class DahuaHostEventStream:
     # selection is the right answer there rather than a raise inside a dump.
     _events: frozenset = frozenset()
 
+    # The explicit list the running stream was last given, in its order, which
+    # `_events` cannot say because it is a set.
+    _listed_codes: list | None = None
+
     _using_all_events = False
     # Bare instances in focused tests predate this optional sidecar. Keeping a
     # class default makes their old construction contract remain valid.
@@ -1222,11 +1226,19 @@ class DahuaHostEventStream:
             and not self._task.done()
             and wanted == self._events
             and use_all_events == self._using_all_events
+            # The order alone is worth a new attach: a channel joining below the
+            # others changes it without changing the codes, and the old order
+            # can be one the device sends nothing for (#1299, the review of
+            # #1300). [All] has no order to change.
+            and (use_all_events or self._wire_codes() == self._listed_codes)
         ):
             self._sync_video_motion_poller()
             return
         self._events = wanted
         self._using_all_events = use_all_events
+        # Noted here as well as at the attach, because the task may wait a long
+        # time for accepted credentials before it attaches at all.
+        self._listed_codes = self._wire_codes()
         if self._task is not None:
             self._task.cancel()
             self._task = None
@@ -1884,11 +1896,12 @@ class DahuaHostEventStream:
         while True:
             start_time = time.monotonic()
             self._received_data = False
+            self._listed_codes = self._wire_codes()
             try:
                 await asyncio.wait_for(
                     self._owner.client.stream_events(
                         self.on_receive,
-                        ["All"] if self._using_all_events else self._wire_codes(),
+                        ["All"] if self._using_all_events else self._listed_codes,
                         0,
                     ),
                     timeout=jittered(EVENT_STREAM_MAX_LIFETIME_SECONDS),

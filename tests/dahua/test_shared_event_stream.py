@@ -779,6 +779,122 @@ async def test_the_order_does_not_depend_on_which_channel_registered_first(hass)
     assert stream._wire_codes() == ["VideoLoss", "VideoMotion", "AlarmLocal"]
 
 
+# A recorder's channels set up side by side, so the stream is often attached
+# before the lowest channel is there to decide the order (the review of #1300).
+
+
+async def test_a_lower_channel_joining_late_changes_the_order_asked_for(hass):
+    """The codes are the same set, and the request still has to be made again."""
+    stream = _host_stream(hass, ADDRESS)
+    first = _Coordinator(5, ["AlarmLocal", "VideoMotion"])
+    stream.register(first)
+    await _settle()
+    assert first.client.attached_with == [["AlarmLocal", "VideoMotion"]]
+
+    stream.register(_Coordinator(0, ["VideoMotion", "AlarmLocal"]))
+    await _settle()
+
+    assert first.client.attached_with == [
+        ["AlarmLocal", "VideoMotion"],
+        ["VideoMotion", "AlarmLocal"],
+    ]
+
+
+async def test_a_higher_channel_joining_late_changes_nothing(hass):
+    stream = _host_stream(hass, ADDRESS)
+    first = _Coordinator(0, ["VideoMotion", "AlarmLocal"])
+    stream.register(first)
+    await _settle()
+    stream.register(_Coordinator(5, ["AlarmLocal", "VideoMotion"]))
+    await _settle()
+
+    assert first.client.attached_with == [["VideoMotion", "AlarmLocal"]]
+
+
+async def test_channels_with_one_list_attach_once_in_any_order(hass):
+    """Nearly every recorder. Twelve channels joining from the top down must not
+    cost it eleven reconnects."""
+    from custom_components.dahua.const import DEFAULT_EVENTS
+
+    stream = _host_stream(hass, ADDRESS)
+    coordinators = [_Coordinator(i, list(DEFAULT_EVENTS)) for i in range(11, -1, -1)]
+    for coordinator in coordinators:
+        stream.register(coordinator)
+        await _settle()
+
+    assert sum(c.client.attach_count for c in coordinators) == 1
+
+
+async def test_the_lowest_channel_leaving_hands_the_order_to_the_next(hass):
+    stream = _host_stream(hass, ADDRESS)
+    stays = _Coordinator(5, ["AlarmLocal", "VideoMotion"])
+    leaves = _Coordinator(0, ["VideoMotion", "AlarmLocal"])
+    stream.register(stays)
+    stream.register(leaves)
+    await _settle()
+    assert stays.client.attached_with == [["VideoMotion", "AlarmLocal"]]
+
+    await stream.unregister(leaves)
+    await _settle()
+
+    assert stays.client.attached_with[1:] == [["AlarmLocal", "VideoMotion"]]
+
+
+async def test_a_stream_on_all_is_not_restarted_for_an_order(hass):
+    """[All] names no codes, so there is no order in it to correct."""
+    stream = _host_stream(hass, ADDRESS)
+    first = _Coordinator(5, ["AlarmLocal", "VideoLoss"])
+    stream.register(first)
+    stream.register(_Coordinator(6, ["VideoMotion"]))
+    await _settle()
+    assert first.client.attached_with == [["All"]]
+
+    before = stream._wire_codes()
+    stream.register(_Coordinator(0, ["VideoMotion", "AlarmLocal"]))
+    await _settle()
+
+    assert stream._wire_codes() != before
+    assert first.client.attached_with == [["All"]]
+
+
+async def test_a_stream_waiting_to_sign_in_is_not_restarted_by_every_channel(hass):
+    """Its task has not attached, so the order has to be known without one."""
+    stream = _host_stream(hass, ADDRESS)
+    waiting = asyncio.Event()
+    stream._refused_since = 1.0
+    stream._async_wait_for_accepted_credentials = waiting.wait
+    stream.register(_Coordinator(1, ["VideoMotion"]))
+    await _settle()
+    task = stream._task
+
+    stream.register(_Coordinator(0, ["VideoMotion"]))
+    await _settle()
+
+    assert stream._task is task
+
+
+async def test_back_on_the_list_after_all_the_order_is_the_one_in_use(hass):
+    """The order changed while [All] was up, and the stream went back to the
+    list by itself. The next channel must be compared with what it asked then."""
+    stream = _host_stream(hass, ADDRESS)
+    first = _Coordinator(5, ["AlarmLocal", "VideoMotion"])
+    stream._all_events_for_unpushed_motion = "active"
+    stream.register(first)
+    await _settle()
+    stream.register(_Coordinator(0, ["VideoMotion", "AlarmLocal"]))
+    stream._all_events_for_unpushed_motion = "failed"
+    stream._using_all_events = False
+    stream._task.cancel()
+    stream._task = asyncio.create_task(stream._async_run())
+    await _settle()
+    assert first.client.attached_with == [["All"], ["VideoMotion", "AlarmLocal"]]
+
+    stream.register(_Coordinator(6, ["VideoMotion"]))
+    await _settle()
+
+    assert first.client.attach_count == 2
+
+
 def test_a_code_no_registered_channel_holds_is_still_asked_for(hass):
     """The selection is what the request is built from; the lists only order
     it. A code must never be dropped for having no place in them."""
