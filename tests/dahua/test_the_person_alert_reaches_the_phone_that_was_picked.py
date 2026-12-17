@@ -208,3 +208,68 @@ async def test_a_phone_that_cannot_be_pushed_to_is_skipped(phones):
     await phones.alert(ids)
 
     assert set(phones.sent) == {"b"}
+
+
+async def _entry_with_an_entity(hass, title, domain="demo", name="Something else"):
+    """Another integration, with a device and an entity of its own."""
+    entry = MockConfigEntry(domain=domain, title=title)
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(domain, "x")}, name=name
+    )
+    entity = er.async_get(hass).async_get_or_create(
+        "sensor", domain, "x", device_id=device.id, config_entry=entry
+    )
+    hass.states.async_set(entity.entity_id, "1")
+
+
+@pytest.mark.parametrize("picked", [0, 1])
+@pytest.mark.parametrize("title", ["mobile_app", "Pixel"])
+async def test_another_integrations_title_does_not_hide_the_other_phone(
+    hass, phones, picked, title
+):
+    """Home Assistant finds an entry by its title before it tries the domain
+    (the third review of #1284)."""
+    ids = await phones.register(("a", "Pixel"), ("b", "Pixel"))
+    await _entry_with_an_entity(hass, title)
+    await phones.alert([ids[picked]])
+
+    assert set(phones.sent) == {("a", "b")[picked]}
+    (push,) = phones.sent.values()
+    assert "data" not in push
+
+
+@pytest.mark.parametrize("title", ["mobile_app", "Pixel"])
+async def test_another_integrations_title_does_not_cost_the_picture(
+    hass, phones, title
+):
+    ids = await phones.register(("a", "Pixel"), ("b", "Tablet"))
+    await _entry_with_an_entity(hass, title)
+    await phones.alert([ids[0]])
+
+    assert set(phones.sent) == {"a"}
+    assert "image" in phones.sent["a"]["data"]
+
+
+async def test_a_device_without_the_app_may_have_the_phones_name(hass, phones):
+    """A router often lists the phone too. It has no action to take the alert."""
+    ids = await phones.register(("a", "Pixel"))
+    await _entry_with_an_entity(hass, "Router", name="Pixel")
+    await phones.alert(ids)
+
+    assert "image" in phones.sent["a"]["data"]
+
+
+async def test_a_phone_disabled_here_still_counts(hass, phones):
+    """It has no states left, and the app keeps its action all the same."""
+    ids = await phones.register(("a", "Pixel"), ("b", "Pixel"))
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_device(registry, ids[1]):
+        registry.async_update_entity(
+            entity.entity_id, disabled_by=er.RegistryEntryDisabler.DEVICE
+        )
+        hass.states.async_remove(entity.entity_id)
+    await phones.alert([ids[0]])
+
+    assert set(phones.sent) == {"a"}
+    assert "data" not in phones.sent["a"]

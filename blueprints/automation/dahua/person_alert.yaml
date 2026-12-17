@@ -140,11 +140,22 @@ actions:
         # Such a phone is sent words through its own entity instead.
         - variables:
             name: "{{ device_attr(repeat.item, 'name') | slugify }}"
+            # Phones are told by the app's own identifier. Looking them up by
+            # integration name is not safe: an entry with that title wins. The
+            # second list is for a phone that is disabled here, which has no
+            # states and keeps its action. Anything but the picked phone alone
+            # counts as shared, and so does finding nothing.
             shared: >-
-              {{ integration_entities('mobile_app') | map('device_id')
-                | reject('none') | reject('eq', repeat.item) | unique
-                | map('device_attr', 'name') | map('slugify')
-                | select('eq', name) | list | count > 0 }}
+              {% set found = namespace(phones=[]) %}
+              {% for device in (states | map(attribute='entity_id') | list
+                + integration_entities(device_attr(repeat.item, 'name')) | list)
+                | map('device_id') | reject('none') | unique %}
+                {% if 'mobile_app' in device_attr(device, 'identifiers') | map('first')
+                  and device_attr(device, 'name') | slugify == name %}
+                  {% set found.phones = found.phones + [device] %}
+                {% endif %}
+              {% endfor %}
+              {{ found.phones != [repeat.item] }}
         - if: "{{ shared }}"
           then:
             - action: notify.send_message
