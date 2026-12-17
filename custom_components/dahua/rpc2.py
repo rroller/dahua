@@ -17,11 +17,19 @@ from custom_components.dahua.ivs import ivs_rule_index
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 _PARAMS_UNSET = object()
 
-# How many files one findNextFile is asked for, and how many times it is
-# asked before the list is given up as endless. 5,000 files is a clip every
+# How many files one findNextFile is asked for, and how many files are read
+# before the list is given up as endless. 64 is the highest count an
+# IPC-HFW2441S-S-0280B (firmware 2.840.0000000.26.R,build:2026-02-25) accepts:
+# 65 and above answer a bare result=false with no error code, which looks
+# identical to the end of the list (#1283). 5,000 files is a clip every
 # seventeen seconds for a day.
-FIND_RECORDINGS_PAGE = 100
+FIND_RECORDINGS_PAGE = 64
 FIND_RECORDINGS_MAX_FILES = 5000
+
+# What `mediaFileFind.findFile` is refused with when the window holds no files.
+# Measured on a DHI-NVR5464 for a day in the past and one in the future, and
+# the code in #1283 for days an IPC-HFW2441S-S had not recorded.
+NO_RECORDINGS_CODE = 285409284
 
 # The one method every other call depends on. Named here because a refusal of
 # it has to be told apart from a refusal of whatever the caller asked for, and
@@ -884,6 +892,12 @@ class DahuaRpc2Client:
         none, which is a finder repeating itself. Every page that does not
         stop it adds at least one new file, so the number of pages is
         bounded too.
+
+        A window with no files is refused at `findFile` rather than answered
+        with an empty list, so that one code is an empty list here (#1283).
+        Any other refusal is raised, including one given to the first page:
+        `findFile` has just said there are files, so reading that refusal as
+        the end of the list showed a day full of clips as an empty one.
         """
         if not self._session_id:
             await self.login()
@@ -898,27 +912,32 @@ class DahuaRpc2Client:
                 "Dahua RPC2 mediaFileFind.factory.create returned no object"
             )
         try:
-            await self.request(
-                method="mediaFileFind.findFile",
-                object_id=object_id,
-                params={
-                    "condition": {
-                        "Channel": channel,
-                        "Dirs": [],
-                        "Types": list(types),
-                        "Order": "Descent",
-                        "Flags": ["Timing", "Event", "Manual", "Marker"],
-                        "StartTime": start_time,
-                        "EndTime": end_time,
-                    }
-                },
-            )
+            try:
+                await self.request(
+                    method="mediaFileFind.findFile",
+                    object_id=object_id,
+                    params={
+                        "condition": {
+                            "Channel": channel,
+                            "Dirs": [],
+                            "Types": list(types),
+                            "Order": "Descent",
+                            "Flags": ["Timing", "Event", "Manual", "Marker"],
+                            "StartTime": start_time,
+                            "EndTime": end_time,
+                        }
+                    },
+                )
+            except Rpc2MethodRefused as refused:
+                if refused.code == NO_RECORDINGS_CODE:
+                    return []
+                raise
             records: list[dict] = []
             seen: set[tuple] = set()
             while True:
-                # findNextFile returns result=false with no more files, which is
-                # the end of the list, not a device refusal; do not let that
-                # raise through request's verify_result.
+                # findNextFile can return a bare result=false with no more
+                # files, which is the end of the list, not a device refusal;
+                # do not let that raise through request's verify_result.
                 got = await self.request(
                     method="mediaFileFind.findNextFile",
                     object_id=object_id,
@@ -928,6 +947,35 @@ class DahuaRpc2Client:
                 params = got.get("params") or {}
                 infos = params.get("infos") or []
                 if not infos:
+                    code, message = refusal_reason(got)
+                    if got.get("result") is False and code:
+                        if not records and code != NO_RECORDINGS_CODE:
+                            raise Rpc2MethodRefused(
+                                "Dahua RPC2 method mediaFileFind.findNextFile "
+                                "returned result=false (code={0})".format(code),
+                                code=code,
+                                message=message,
+                                method="mediaFileFind.findNextFile",
+                            )
+                        # Some files did come, so they are still worth showing.
+                        _LOGGER.debug(
+                            "findNextFile ended with code %s after %s files",
+                            code,
+                            len(records),
+                        )
+                    elif not records:
+                        # A camera that will not give this many at once answers
+                        # just like an empty day (#1283). Debug, because some
+                        # recorders may answer an empty day this way too.
+                        _LOGGER.debug(
+                            "%s accepted the recordings search for channel %s "
+                            "and then returned no files (asked for %s at a "
+                            "time, result=%s)",
+                            self._base,
+                            channel,
+                            FIND_RECORDINGS_PAGE,
+                            got.get("result"),
+                        )
                     break
                 added = 0
                 for info in infos:

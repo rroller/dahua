@@ -225,6 +225,14 @@ another entry's account clears it, so the poll counts how often it has been
 spent rather than asking whether it is, and a restarted task asks before it
 sends anything (#1182, the three reviews of #1251).
 
+**It moves to the shared RPC2 login once that has proved itself**
+(`MotionStateReader`). A CGI request authenticates every time, so the poll was
+about 43,200 authentications a day. Over RPC2 a device refuses
+`getEventIndexes` with 268959743 both when nothing is active (a DHI-NVR5464)
+and when it has no such event (a VTH5221D), so a refusal alone never counts as
+"quiet": CGI has to report motion and RPC2 has to repeat it first. Any other
+failure puts the poll back on CGI in the same pass.
+
 **Translation.** `BackKeyLight` and `PhoneCallDetect` become `DoorbellPressed`;
 `CrossLineDetection`/`CrossRegionDetection` with an `ObjectType` also fire
 `SmartMotionHuman`/`SmartMotionVehicle` (`DERIVES_INTO` in `host.py` keeps the raw

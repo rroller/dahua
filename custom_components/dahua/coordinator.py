@@ -140,7 +140,7 @@ from .host import (
 )
 from .illuminator_restore import IlluminatorRestoreStore, ChannelLightingSnapshotStore
 from .infrared import scheme_holding_infrared
-from .ivs import ivs_discovery_diagnostics, ivs_rule_index, ivs_rules_for_channel
+from .ivs import ivs_discovery_diagnostics, ivs_rules_for_channel
 from .model_profiles import is_sdt4e425
 from .vto import DahuaVTOClient
 
@@ -1405,6 +1405,11 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # coordinator's callbacks for another.
     _last_face_data: dict = {}
     _face_listeners: tuple = ()
+
+    # The table the rule positions were last worked out from, what was asked of
+    # it, and the answer (#1294). Replaced whole, never changed in place, so the
+    # shared None is safe for the object.__new__ tests.
+    _ivs_positions_held: tuple | None = None
 
     # Which transport this channel's coaxial status is read over, and whether
     # the other one has been tried (#555). On the class for the reason above,
@@ -6924,8 +6929,12 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         An empty title is ""; a missing row is None, so the entity can show
         unavailable rather than an invented blank title.
         """
-        titles = dahua_utils.parse_channel_titles(getattr(self, "data", None) or {})
-        return titles.get(self.get_channel())
+        # By name, not by searching: the entity reads this twice on every state
+        # write, and the table holds everything the poll read (#1294).
+        title = (getattr(self, "data", None) or {}).get(
+            CHANNEL_TITLE_KEY.format(self.get_channel())
+        )
+        return None if title is None else str(title).strip()
 
     def supports_custom_title(self) -> bool:
         """Whether this channel reported the custom title's text field."""
@@ -7795,10 +7804,26 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         """Read the rule's current position; absent rules have unknown state."""
         table = self.data or {}
         name = "RemoteVideoAnalyseRule" if self.is_nvr_channel() else "VideoAnalyseRule"
-        index = ivs_rule_index(table, channel, rule_id, name)
+        index = self._ivs_positions(table, channel, name).get(str(rule_id))
         if index is None:
             return None
         return table[f"table.{name}[{channel}][{index}].Enable"] == "true"
+
+    def _ivs_positions(self, table: dict, channel: int, name: str) -> dict[str, int]:
+        """Where each rule on this channel sits in `table`, worked out once.
+
+        Every rule switch asks twice on every state write, and finding the rows
+        means going through the whole table, so a recorder's switches held up
+        the event loop (#1294). Each poll builds a new table, so the answer is
+        kept for as long as `table` is the same object. Only the positions are
+        kept: whether a rule is on is still read from the table itself.
+        """
+        held = self._ivs_positions_held
+        if held is None or held[0] is not table or held[1] != (channel, name):
+            rules = ivs_rules_for_channel(table, channel, name)
+            positions = {rule["id"]: rule["index"] for rule in rules}
+            held = self._ivs_positions_held = (table, (channel, name), positions)
+        return held[2]
 
     def is_smart_motion_detection_enabled(self) -> bool:
         """Returns true if smart motion detection is enabled"""

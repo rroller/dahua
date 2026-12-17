@@ -95,6 +95,13 @@ RPC2_WRITE_PINNED_TO_CGI = ("VideoAnalyseRule", "RemoteVideoAnalyseRule")
 # 500. Decide absence from the RPC2 table read, not the CGI HTTP status.
 RPC2_TABLE_ABSENT_CODES = frozenset({268632064, 268959743})
 
+# What eventManager.getEventIndexes is refused with over RPC2 while nothing is
+# active. Measured on a DHI-NVR5464-16P-EI: 98 of 120 answers, each `[0]` in
+# between lining up with the motion its event stream reported. It is the code
+# above too, and a VTH5221D gives it for every event it does not have, so on its
+# own it does not say "quiet".
+RPC2_NO_EVENTS_CODE = 268959743
+
 # The event stream asks the device to heartbeat at this interval, so a socket
 # that has delivered nothing for a comfortable multiple of it has stalled.
 EVENT_STREAM_HEARTBEAT_SECONDS = 5
@@ -8109,7 +8116,12 @@ class DahuaClient:
             self._username, self._password, self._session, self._digest_state
         )
         auth.on_accepted = lambda: note_credentials_accepted(self)
-        auth.on_refused = lambda: note_credentials_refused(self)
+
+        def refused():
+            note_credentials_refused(self)
+            request_tally.note_refused(getattr(self, "_device", None))
+
+        auth.on_refused = refused
         return auth
 
     async def async_get_event_indexes_cgi(self, code: str) -> set[int]:
@@ -8130,6 +8142,39 @@ class DahuaClient:
             if match:
                 rows.append((int(match.group(1)), int(match.group(2))))
         return event_indexes_from_rows(code, rows)
+
+    async def async_get_event_indexes_rpc2(self, code: str) -> set[int] | None:
+        """The same question over this host's one shared RPC2 login.
+
+        A CGI request is authenticated each time it is made, so asking every two
+        seconds is about 43,200 authentications a day (#1182). This is one login
+        held open.
+
+        None when the device declines with the code that means either "nothing is
+        active" or "no such event". Which of the two cannot be told from here:
+        the caller has to have seen this device answer.
+        """
+
+        async def ask(client):
+            try:
+                return await client.request(
+                    "eventManager.getEventIndexes", {"code": code}
+                )
+            except Rpc2MethodRefused as refused:
+                if refused.code != RPC2_NO_EVENTS_CODE:
+                    raise
+                # Returned rather than raised, so a quiet device still counts
+                # as one that is accepting this login.
+                return None
+
+        async with self._request_slot(), asyncio.timeout(TIMEOUT_SECONDS):
+            response = await self._rpc2_shared_call(ask)
+        if response is None:
+            return None
+        indexes = (response.get("params") or {}).get("indexes") or []
+        return event_indexes_from_rows(
+            code, [(position, int(index)) for position, index in enumerate(indexes)]
+        )
 
     @asynccontextmanager
     async def _request_slot(self):

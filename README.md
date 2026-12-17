@@ -580,6 +580,24 @@ Measured on a DHI-VTO2311R-WP with Home Assistant 2026.11.0 (#1162).
   backchannel in the format of the stream's own audio, and go2rtc does not
   transcode to it. With PCM (L16) at 16 kHz the call connected and nothing was
   heard at the door; after switching to G.711A it worked.
+- **With an indoor monitor (VTH), that main stream setting can break the monitor's
+  sound.** Two owners reported it: on a DHI-VTO2201F-P with a VTH2421F-P the
+  monitor's audio became unusable, and on a VTO3211D (firmware 4.400) the sound was
+  lost in both directions. Putting the main stream back to PCM fixed both
+  (#1162). On the VTO3211D, @MrCheng888 has both working: the main stream stays on
+  PCM at 16 kHz, the first sub stream is set to G.711A at 8 kHz, and talking is done
+  from the `_sub` camera entity, which is disabled until you enable it. This has been
+  reported on that one door station only.
+
+  ```
+  http://DOORBELL-ADDRESS/cgi-bin/configManager.cgi?action=setConfig&Encode[0].ExtraFormat[0].Audio.Compression=G.711A&Encode[0].ExtraFormat[0].Audio.Frequency=8000
+  ```
+
+- **The door station can undo the audio setting.** On that VTO3211D either stream
+  goes back to PCM at 16 kHz after a reboot, and the sub stream also does when the
+  indoor monitor answers a call. A DHI-VTO2111D-P-S2 goes back to PCM after a restart
+  too. G.711A then has to be set again before talking works.
+  @MrCheng888 sets it again with an automation after such a call and after a reboot.
 - **The doorbell does not cancel echo on this path**, so with the speaker loud
   the person talking hears themselves back through the doorbell's microphone.
   A headset, or muting the incoming audio while talking, avoids it.
@@ -1241,6 +1259,44 @@ Infrared | Turns on/off the infrared light. Using this switch disables auto mode
 Illuminator | If the camera has one, turns on/off the illuminator light (white light). Using this switch will disable the "auto" mode. If you want to enable auto mode again then use the service to enable auto. When in auto, this switch will not report the on/off state. On a camera whose Profile Management is set to Day/Night, the camera does not say which profile it is on, so the light is switched in both the Day and Night profiles, and each gets its own earlier setting back when it is turned off.
 Security | If the camera has one, turns on/off the security light (red/blue flashing light). This light stays on for 10 to 15 seconds before the camera auto turns it off.
 
+### Which light control does what
+
+Up to five controls affect how a camera sees in the dark. You only get the ones your
+camera reports.
+
+Control | What it changes | What it does not do
+:------------ | :------------ | :------------
+**Illuminator** (light) | Holds the white light on until you turn it off | It reads off whenever Home Assistant is not holding it on, even if the camera has lit it by itself
+**Infrared** (light) | On sets the infrared light to stay on, off sets it to stay off | It cannot choose Auto, and it reads off while the camera is on Auto
+**Infrared Mode** (select) | The same setting as the Infrared light, with all three choices: Auto, Manual (stay on) or Off | It does not choose between infrared and white light
+**Illumination mode** (select) | Which light the camera may use: infrared, white, or Smart Dual Light, where the camera decides | It does not hold a light on
+**Day/Night Mode** (select) | Whether the picture is in colour, in black and white, or chosen by the camera | It does not change any light's setting
+
+What to use for some common jobs:
+
+- **Let the camera look after its infrared light.** Set **Infrared Mode** to Auto.
+- **Use the white light as a spotlight for a while.** Turn the **Illuminator** on, then
+  off again. On a camera with an illumination mode setting, turning it on moves the
+  camera to white light, and turning it off moves it back to the mode it had, such as
+  Smart Dual Light or infrared.
+- **Let the camera run its white light again after that**, if it has no illumination mode
+  setting. Turning the Illuminator off leaves the white light on Off there, so use
+  `dahua.set_illuminator_mode` with Auto.
+- **Control the infrared light yourself on a camera set to Smart Dual Light.** Set
+  **Illumination mode** to Infrared first. Under Smart Dual Light the camera decides, so
+  Home Assistant reports an error instead of pretending the change worked.
+
+Three things that can surprise you:
+
+- **Infrared and Infrared Mode always move together**, because they are one setting on
+  the camera. Turning the Infrared light off sets Infrared Mode to Off, not Auto, so the
+  infrared light stays off at night until you change it.
+- **Turn the Illuminator off before changing Illumination mode.** On some cameras the
+  change is refused while the Illuminator is on.
+- **On a camera with an illumination mode setting, end a spotlight by turning the
+  Illuminator off**, not with `dahua.set_illuminator_mode`. The service changes only the
+  white light's own setting. It does not put the illumination mode back.
+
 ## Binary Sensors
 Sensor |  Description |
 :------------ | :------------ |
@@ -1276,6 +1332,7 @@ Image Exposure Mode | Auto, Gain Priority or Shutter Priority. Manual exposure i
 Camera for &lt;VTO&gt; calls | On an indoor monitor (VTH), which camera its screen opens on when that VTO calls it, or `none` for the VTO's own picture. See [Indoor monitors](#indoor-monitors-vth)
 Ring tone for &lt;VTO&gt; calls | On a VTH5221D indoor monitor, the tone it rings with when that VTO calls: Ring 1 (default) or Ring 2 (telephone). See [Indoor monitors](#indoor-monitors-vth)
 Audio Source | Selects the source reported by each encoder format (Coaxial or BNC). Only shown when the device exposes that setting
+Infrared Mode | Auto, Manual or Off, for cameras with an infrared light. Auto leaves the light to the camera. It is the same setting as the Infrared light, which can only choose Manual or Off. See [Which light control does what](#which-light-control-does-what)
 Illumination mode | Selects the fill-light modes reported by the camera, such as infrared, white or smart dual light. Applies the chosen mode to every lighting scene
 
 The **Illumination mode** selector is detected independently from the
@@ -1421,6 +1478,9 @@ mode: single
 **Light the drive on motion after dark, then hand the camera back its automatic
 mode.** Turning the illuminator on switches the camera out of Auto, so the last step
 is what stops it staying that way.
+On a camera with an illumination mode setting, such as Smart Dual Light, make the last
+step `light.turn_off` on the illuminator instead. See
+[Which light control does what](#which-light-control-does-what).
 
 ```yaml
 alias: Drive light on motion
@@ -1541,7 +1601,7 @@ Area | unset | Moves this channel into an area. A channel does not inherit the r
 Events to subscribe to | motion and the common smart-detection events | Which of the device's events become binary sensors. Most of the rest do nothing on most cameras, and each one selected adds an entity. An empty selection is honoured, which turns the event connection off for this channel. If you want an event that is not listed, open an issue
 Auto-detect channel index | on | Some firmwares number channels from 0 and others from 1. Turn this off if the detection gets it wrong on your camera
 Number stills from zero | off | For a device that numbers its stills from 0 while its streams are numbered from 1, so every camera's picture is one channel out while its live view is right. **Check it in a browser before ticking this**, against two cameras you can tell apart: open `http://<device>/cgi-bin/snapshot.cgi?channel=0` and then `channel=1`. Tick it only if 0 shows the first camera **and 1 shows the second**. Leave it off if 0 and 1 both show the first camera: that is a device where channel 0 is another name for channel 1 rather than one numbered from zero, and ticking it would move every still one camera backwards. Channel 0 answering with the first camera is true of both kinds and is not on its own a reason to tick it
-Poll ordinary motion state | off | Some recorders and XVRs keep sending smart-detection events normally while never pushing ordinary `VideoMotion`, so the motion sensors never turn on. This reads the motion state from the device instead of waiting to be told. Off by default because it is one extra request per device every two seconds, which buys nothing on a device that does push them. A device that fails to answer is asked less often, up to once a minute, and one that is refusing the password is not asked at all until it accepts it again. The integration raises a repair card suggesting this when it catches a device detecting motion it is not reporting
+Poll ordinary motion state | off | Some recorders and XVRs keep sending smart-detection events normally while never pushing ordinary `VideoMotion`, so the motion sensors never turn on. This reads the motion state from the device instead of waiting to be told. Off by default because it is one extra request per device every two seconds, which buys nothing on a device that does push them. A device that fails to answer is asked less often, up to once a minute, and one that is refusing the password is not asked at all until it accepts it again. Once the device has shown it gives the same answer over the login the integration already keeps open, it is asked there, instead of signing in for every question. **On one camera, logins stopped working a day or two after this was turned on** ([#1182](https://github.com/rroller/dahua/issues/1182)), so turn it off if your device starts refusing logins or the log says it keeps closing the event stream. The integration raises a repair card suggesting this when it catches a device detecting motion it is not reporting
 Enable NVR active deterrence controls | off | Adds Warning Light and Alarm entities for a camera behind an NVR. Off by default because whether the NVR relays these commands varies by model: on some it accepts them and does nothing
 Manually enable Siren entity | off | Turn this on if the camera has a working siren and the integration did not create the Siren entity
 Manually enable Security Light entity | off | Turn this on if the camera has a working security light and the integration did not create the Security Light entity

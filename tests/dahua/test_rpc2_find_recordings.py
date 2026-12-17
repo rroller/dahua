@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from custom_components.dahua import rpc2 as rpc2_module
 from custom_components.dahua.rpc2 import DahuaRpc2Client, Rpc2MethodRefused
 
 R1 = {
@@ -201,3 +202,154 @@ async def test_a_refused_find_still_destroys_the_finder():
         await client.async_find_recordings(0, "s", "e")
 
     assert "mediaFileFind.destroy" in client._session.methods
+
+
+def _finder(find, *pages):
+    """A finder that answers `find`, then each of `pages`, then nothing."""
+    left = list(pages)
+    return _client(
+        {
+            "mediaFileFind.factory.create": {"result": 3},
+            "mediaFileFind.findFile": find,
+            "mediaFileFind.findNextFile": lambda: (
+                left.pop(0)
+                if left
+                else {"result": True, "params": {"found": 0, "infos": None}}
+            ),
+            "mediaFileFind.close": {"result": True},
+            "mediaFileFind.destroy": {"result": True},
+        }
+    )
+
+
+# As a DHI-NVR5464 answers for a day it did not record, and the code in #1283.
+NOTHING_RECORDED = {"result": False, "error": {"code": 285409284, "message": ""}}
+NOT_ALLOWED = {
+    "result": False,
+    "error": {"code": 285278249, "message": "Authority:check failure."},
+}
+
+
+async def test_a_day_with_nothing_recorded_is_an_empty_list():
+    """The README says an empty day opens to an empty folder (#1283)."""
+    client = _finder(NOTHING_RECORDED)
+
+    assert await client.async_find_recordings(0, "s", "e") == []
+    assert client._session.methods[-1] == "mediaFileFind.destroy"
+
+
+async def test_a_refused_first_page_is_not_an_empty_day():
+    """findFile said there are files, so an empty folder would be a lie (#1283)."""
+    client = _finder({"result": True}, NOT_ALLOWED)
+
+    with pytest.raises(Rpc2MethodRefused) as refused:
+        await client.async_find_recordings(0, "s", "e")
+
+    assert refused.value.code == 285278249
+    assert "findNextFile" in str(refused.value)
+    assert client._session.methods[-1] == "mediaFileFind.destroy"
+
+
+async def test_a_first_page_that_says_nothing_is_recorded_is_an_empty_list():
+    client = _finder({"result": True}, NOTHING_RECORDED)
+
+    assert await client.async_find_recordings(0, "s", "e") == []
+
+
+async def test_a_later_refusal_keeps_the_files_already_listed():
+    page = {"result": True, "params": {"found": 1, "infos": [R1]}}
+    client = _finder({"result": True}, page, NOT_ALLOWED)
+
+    assert await client.async_find_recordings(0, "s", "e") == [R1]
+
+
+class _CappedCameraSession:
+    """Models an IPC-HFW2441S-S-0280B whose findNextFile rejects count > 64.
+
+    Measured in #1283 (firmware 2.840.0000000.26.R,build:2026-02-25):
+    count up to 64 lists recordings normally, while 65 and above return a
+    bare `{"result": false}` with no error code.
+    """
+
+    def __init__(self, files):
+        self.files = list(files)
+        self.sent = 0
+        self.calls = []
+
+    async def post(self, url, json):  # noqa: A002 - matches aiohttp's name
+        method = json["method"]
+        params = json.get("params")
+        self.calls.append((method, json.get("object"), params))
+        if method == "mediaFileFind.factory.create":
+            return _Resp({"result": 11})
+        if method != "mediaFileFind.findNextFile":
+            return _Resp({"result": True})
+        count = params["count"]
+        if count > 64:
+            return _Resp({"result": False})
+        page = self.files[self.sent : self.sent + count]
+        self.sent += len(page)
+        if not page:
+            return _Resp({"result": False})
+        return _Resp({"result": True, "params": {"found": len(page), "infos": page}})
+
+    @property
+    def methods(self):
+        return [method for method, _obj, _params in self.calls]
+
+
+def _make_day_clips(total):
+    return [
+        {
+            "Channel": 0,
+            "StartTime": "2026-12-16 %02d:%02d:00" % divmod(i, 60),
+            "EndTime": "2026-12-16 %02d:%02d:59" % divmod(i, 60),
+            "FilePath": "/mnt/sd/clip_%03d.dav" % i,
+            "Type": "dav",
+            "Flags": ["Event"],
+        }
+        for i in range(total)
+    ]
+
+
+async def test_find_next_file_asks_for_64_items_so_a_64_capped_camera_lists_its_clips():
+    """#1283: IPC-HFW2441S-S rejects count >= 65 with bare result=false."""
+    clips = _make_day_clips(140)
+    session = _CappedCameraSession(clips)
+    client = DahuaRpc2Client("u", "p", "10.0.0.1", 80, 554, session)
+    client._session_id = "s1"
+
+    records = await client.async_find_recordings(
+        0, "2026-12-16 00:00:00", "2026-12-16 23:59:59"
+    )
+
+    assert records == list(reversed(clips))
+    next_calls = [
+        params
+        for method, _obj, params in session.calls
+        if method == "mediaFileFind.findNextFile"
+    ]
+    assert len(next_calls) == 4
+    assert all(params == {"count": 64} for params in next_calls)
+    assert session.methods[-2:] == ["mediaFileFind.close", "mediaFileFind.destroy"]
+
+
+async def test_a_count_of_65_reproduces_the_empty_day_on_that_camera(monkeypatch):
+    """Pin the neighbouring 64 vs 65 ceiling on the IPC-HFW2441S-S double."""
+    monkeypatch.setattr(rpc2_module, "FIND_RECORDINGS_PAGE", 65)
+    session = _CappedCameraSession(_make_day_clips(10))
+    client = DahuaRpc2Client("u", "p", "10.0.0.1", 80, 554, session)
+    client._session_id = "s1"
+
+    records = await client.async_find_recordings(
+        0, "2026-12-16 00:00:00", "2026-12-16 23:59:59"
+    )
+
+    assert records == []
+    next_calls = [
+        params
+        for method, _obj, params in session.calls
+        if method == "mediaFileFind.findNextFile"
+    ]
+    assert next_calls == [{"count": 65}]
+    assert session.methods[-2:] == ["mediaFileFind.close", "mediaFileFind.destroy"]
