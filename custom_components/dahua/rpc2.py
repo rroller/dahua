@@ -963,6 +963,19 @@ class DahuaRpc2Client:
                             code,
                             len(records),
                         )
+                    elif not records:
+                        # A camera that will not give this many at once answers
+                        # just like an empty day (#1283). Debug, because some
+                        # recorders may answer an empty day this way too.
+                        _LOGGER.debug(
+                            "%s accepted the recordings search for channel %s "
+                            "and then returned no files (asked for %s at a "
+                            "time, result=%s)",
+                            self._base,
+                            channel,
+                            FIND_RECORDINGS_PAGE,
+                            got.get("result"),
+                        )
                     break
                 added = 0
                 for info in infos:
