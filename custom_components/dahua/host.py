@@ -1229,8 +1229,14 @@ class DahuaHostEventStream:
             # The order alone is worth a new attach: a channel joining below the
             # others changes it without changing the codes, and the old order
             # can be one the device sends nothing for (#1299, the review of
-            # #1300). [All] has no order to change.
-            and (use_all_events or self._wire_codes() == self._listed_codes)
+            # #1300). [All] has no order to change, whether the stream chose it
+            # or the user selected it: stream_events sends codes=[All] for any
+            # list holding it (the second review of #1300).
+            and (
+                use_all_events
+                or "All" in wanted
+                or self._wire_codes() == self._listed_codes
+            )
         ):
             self._sync_video_motion_poller()
             return

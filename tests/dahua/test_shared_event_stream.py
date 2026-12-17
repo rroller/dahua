@@ -857,6 +857,41 @@ async def test_a_stream_on_all_is_not_restarted_for_an_order(hass):
     assert first.client.attached_with == [["All"]]
 
 
+async def test_all_selected_by_hand_is_not_restarted_for_an_order(hass):
+    """A user who picked All alongside other codes. stream_events sends
+    codes=[All] for either list, so a new order changes nothing on the wire
+    (the second review of #1300)."""
+    stream = _host_stream(hass, ADDRESS)
+    first = _Coordinator(5, ["All", "VideoMotion"])
+    stream.register(first)
+    await _settle()
+    assert first.client.attached_with == [["All", "VideoMotion"]]
+    assert stream._using_all_events is False
+
+    stream.register(_Coordinator(0, ["VideoMotion", "All"]))
+    await _settle()
+
+    assert stream._wire_codes() == ["VideoMotion", "All"]
+    assert first.client.attach_count == 1
+
+
+async def test_a_new_code_is_still_taken_up_with_all_selected(hass):
+    """The neighbour: All in a list stops an order from mattering, not a change
+    in the codes. The stream is on [All] before and after, so only the
+    selection it keeps can show that the new code arrived."""
+    stream = _host_stream(hass, ADDRESS)
+    first = _Coordinator(5, ["All", "VideoMotion"])
+    stream.register(first)
+    stream.register(_Coordinator(6, ["VideoLoss"]))
+    await _settle()
+    assert stream._using_all_events is True
+
+    stream.register(_Coordinator(0, ["AlarmLocal"]))
+    await _settle()
+
+    assert stream._events == {"All", "VideoMotion", "VideoLoss", "AlarmLocal"}
+
+
 async def test_a_stream_waiting_to_sign_in_is_not_restarted_by_every_channel(hass):
     """Its task has not attached, so the order has to be known without one."""
     stream = _host_stream(hass, ADDRESS)
