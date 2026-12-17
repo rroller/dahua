@@ -169,6 +169,8 @@ def note(device, name: str, now=None) -> None:
             "total": 0,
             "minutes": {},
             "names": set(),
+            "refused": 0,
+            "refused_minutes": {},
         }
     if name not in tally["names"]:
         if len(tally["names"]) >= MAX_NAMES_PER_DEVICE:
@@ -182,6 +184,38 @@ def note(device, name: str, now=None) -> None:
         for old in [m for m in tally["minutes"] if m <= minute - WINDOW_MINUTES]:
             del tally["minutes"][old]
     bucket[name] += 1
+
+
+def note_refused(device, now=None) -> None:
+    """Count one request `device` answered with a 401 to our credentials (#1182).
+
+    A camera running out of sessions refused some reads while the regular
+    update went on succeeding, and nothing counted them: `auth_refusals` is
+    the budget that decides when to ask for new credentials, and any success
+    on the host clears it. This is only a count and decides nothing.
+
+    It counts the 401 a caller is left with. The challenge that opens an
+    ordinary digest exchange is answered and never gets here.
+    """
+    tally = _TALLY.get(device)
+    if tally is None:
+        # Every request is noted before it is sent, so there is no refusal
+        # to count on a device that has not been asked anything.
+        return
+    minute = int((_now() if now is None else now) // 60)
+    tally["refused"] += 1
+    minutes = tally["refused_minutes"]
+    minutes[minute] = minutes.get(minute, 0) + 1
+    for old in [m for m in minutes if m <= minute - WINDOW_MINUTES]:
+        del minutes[old]
+
+
+def _refused_in(tally: dict, minute: int, minutes: int) -> int:
+    return sum(
+        count
+        for when, count in tally["refused_minutes"].items()
+        if minute - minutes < when <= minute
+    )
 
 
 def _window(tally: dict, minute: int, minutes: int) -> dict:
@@ -219,6 +253,14 @@ def summary(device, now=None) -> dict:
         "last_%d_minutes"
         % SHORT_WINDOW_MINUTES: _window(tally, minute, SHORT_WINDOW_MINUTES),
         "last_%d_minutes" % WINDOW_MINUTES: _window(tally, minute, WINDOW_MINUTES),
+        # How many of those came back as a refused login (#1182).
+        "refused_logins": {
+            "total_since_start": tally["refused"],
+            "last_%d_minutes"
+            % SHORT_WINDOW_MINUTES: _refused_in(tally, minute, SHORT_WINDOW_MINUTES),
+            "last_%d_minutes"
+            % WINDOW_MINUTES: _refused_in(tally, minute, WINDOW_MINUTES),
+        },
     }
 
 

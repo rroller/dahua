@@ -8109,7 +8109,12 @@ class DahuaClient:
             self._username, self._password, self._session, self._digest_state
         )
         auth.on_accepted = lambda: note_credentials_accepted(self)
-        auth.on_refused = lambda: note_credentials_refused(self)
+
+        def refused():
+            note_credentials_refused(self)
+            request_tally.note_refused(getattr(self, "_device", None))
+
+        auth.on_refused = refused
         return auth
 
     async def async_get_event_indexes_cgi(self, code: str) -> set[int]:

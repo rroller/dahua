@@ -80,6 +80,11 @@ EVENT_STREAM_SHORT_STREAMS_BEFORE_BACKOFF = 3
 # still closed by the reconcile that runs before each reattach.
 EVENT_STREAM_MAX_SHORT_RETRY_SECONDS = 120
 
+# How long before a camera that starts hanging up again is worth another line at
+# warning level (#1182). One that flaps all day would otherwise write one every
+# few minutes; the ones in between are still written, at info.
+EVENT_STREAM_SHORT_WARNING_REPEAT_SECONDS = 86400
+
 # A stream that dies on contact will keep dying on contact: the device is
 # refusing us, not hiccuping. Asking again every sixty seconds forever is how a
 # device that ran out of connections stays out of connections, because each
@@ -972,6 +977,15 @@ class DahuaHostEventStream:
     # a device that never holds one is firmware that hangs up early, not a
     # device that has started shedding connections.
     _held_a_stream = False
+
+    # The same streams counted since this object was made, and when the last one
+    # ended. The run above goes back to 0 when the camera recovers, so a file
+    # downloaded afterwards showed nothing had happened (#1182).
+    _short_streams_total = 0
+    _last_short_stream_at: float | None = None
+
+    # When the warning about them was last given, or None if it has not been.
+    _short_streams_warned_at: float | None = None
 
     # Which event codes this device's getEventIndexes endpoint has been seen to
     # report as active. Learned, because an empty answer is ambiguous -- see
@@ -1902,17 +1916,13 @@ class DahuaHostEventStream:
                     self._consecutive_short_streams = 0
                 elif self._held_a_stream:
                     self._consecutive_short_streams += 1
+                    self._short_streams_total += 1
+                    self._last_short_stream_at = time.monotonic()
                     if (
                         self._consecutive_short_streams
                         == EVENT_STREAM_SHORT_STREAMS_BEFORE_BACKOFF + 1
                     ):
-                        _LOGGER.info(
-                            "Event stream for %s has been closed by the device within %ds %d times in a row; waiting longer between reconnects, up to %ds, until a stream lasts",
-                            self._address,
-                            EVENT_STREAM_HEALTHY_SECONDS,
-                            self._consecutive_short_streams,
-                            EVENT_STREAM_MAX_SHORT_RETRY_SECONDS,
-                        )
+                        self._say_the_device_keeps_hanging_up()
             retry_in = event_stream_retry_delay(
                 lived,
                 self._consecutive_failures,
@@ -1928,6 +1938,40 @@ class DahuaHostEventStream:
                 await asyncio.sleep(retry_in)
             else:
                 _LOGGER.debug("Reconnecting to event stream for %s", self._address)
+
+    def _say_the_device_keeps_hanging_up(self) -> None:
+        """Say once per run of short streams that the device keeps closing them.
+
+        At warning level, because this is the first thing two owners could have
+        seen. On #1235 and #1182 a camera began doing this as its sessions
+        filled up, and at Home Assistant's default level the log said nothing.
+
+        The motion poll is named only while it is running. On #1182 the lockout
+        followed it three times on one camera; what sets it off isn't known, so
+        the advice is to try without it and not that it is the cause.
+        """
+        now = time.monotonic()
+        warned = self._short_streams_warned_at
+        level = logging.INFO
+        if warned is None or now - warned >= EVENT_STREAM_SHORT_WARNING_REPEAT_SECONDS:
+            level = logging.WARNING
+            self._short_streams_warned_at = now
+        advice = ""
+        if self._should_poll_video_motion():
+            advice = (
+                ". 'Poll ordinary motion state' is on for this device, and one "
+                "camera stopped accepting logins a day or two after it was turned "
+                "on; if this keeps happening, try turning it off"
+            )
+        _LOGGER.log(
+            level,
+            "Event stream for %s has been closed by the device within %ds %d times in a row; waiting longer between reconnects, up to %ds, until a stream lasts. A device can do this when it is running out of login sessions%s",
+            self._address,
+            EVENT_STREAM_HEALTHY_SECONDS,
+            self._consecutive_short_streams,
+            EVENT_STREAM_MAX_SHORT_RETRY_SECONDS,
+            advice,
+        )
 
     async def _async_wait_for_accepted_credentials(self) -> None:
         """Send nothing until something on this host has been let in again.
