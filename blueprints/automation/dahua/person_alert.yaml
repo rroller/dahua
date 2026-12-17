@@ -33,7 +33,8 @@ blueprint:
       name: Phones
       description: >-
         One or more phones or tablets with the Home Assistant app. One that
-        cannot receive notifications is skipped.
+        cannot receive notifications is skipped. Give each its own name in the
+        app: one that shares its name gets the alert without the picture.
       selector:
         device:
           multiple: true
@@ -134,21 +135,43 @@ actions:
         {% endfor %}
         {{ found.phones }}
       sequence:
-        - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
-          continue_on_error: true
-          data:
-            title: "Person at {{ place }}"
-            message: "Seen at {{ now().strftime('%H:%M:%S') }}"
-            data:
-              image: "/media/local/{{ file }}"
-              ttl: 0
-              priority: high
-              channel: Person alerts
-              clickAction: "{{ tap }}"
-              url: "{{ tap }}"
-              actions:
-                - action: URI
-                  title: Live view
-                  uri: "{{ live }}"
+        # The action that carries a picture is named after the phone, and phones
+        # of the same name share one, so it can reach a phone nobody picked.
+        # Such a phone is sent words through its own entity instead.
+        - variables:
+            name: "{{ device_attr(repeat.item, 'name') | slugify }}"
+            shared: >-
+              {{ integration_entities('mobile_app') | map('device_id')
+                | reject('none') | reject('eq', repeat.item) | unique
+                | map('device_attr', 'name') | map('slugify')
+                | select('eq', name) | list | count > 0 }}
+        - if: "{{ shared }}"
+          then:
+            - action: notify.send_message
+              continue_on_error: true
+              target:
+                entity_id: "{{ device_entities(repeat.item) | select('match', 'notify[.]') | first }}"
+              data:
+                title: "Person at {{ place }}"
+                message: >-
+                  Seen at {{ now().strftime('%H:%M:%S') }}. No picture, because
+                  another device with the app has the same name as this one.
+          else:
+            - action: "notify.mobile_app_{{ name }}"
+              continue_on_error: true
+              data:
+                title: "Person at {{ place }}"
+                message: "Seen at {{ now().strftime('%H:%M:%S') }}"
+                data:
+                  image: "/media/local/{{ file }}"
+                  ttl: 0
+                  priority: high
+                  channel: Person alerts
+                  clickAction: "{{ tap }}"
+                  url: "{{ tap }}"
+                  actions:
+                    - action: URI
+                      title: Live view
+                      uri: "{{ live }}"
   - delay:
       minutes: !input quiet

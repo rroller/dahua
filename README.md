@@ -77,6 +77,9 @@ phones; the rest is optional.
   measured up to 12% of the picture's height and people 14.6% or more, so 13% kept
   them apart. Yours depends on where the camera is. It can also leave out a person
   who is mostly hidden.
+- **Give each phone its own name in the app.** Home Assistant sends pictures by the
+  phone's name, so it cannot tell two of the same name apart. Such a phone still gets
+  the alert, without the picture. An old registration of the same phone counts too.
 - **Pictures are kept until you delete them.** They go in Home Assistant's media
   folder as `person_<camera entity>_<date>_<time>_<id>.jpg`. To delete those older than 30 days,
   add this to `configuration.yaml`, restart, and run
