@@ -9,8 +9,14 @@ def ivs_rules_for_channel(
     """Return complete normal rules with unambiguous Dahua IDs on this channel."""
     rules = []
     ids = {}
+    row_prefix = f"table.{name}[{channel}]["
+    row_id = re.compile(re.escape(row_prefix) + r"(\d+)\]\.Id")
     for key, value in table.items():
-        match = re.fullmatch(rf"table.{name}\[{channel}\]\[(\d+)\]\.Id", key)
+        # The table is everything the poll read, thousands of rows on a
+        # recorder, so the cheap test goes first (#1294).
+        if not key.startswith(row_prefix):
+            continue
+        match = row_id.fullmatch(key)
         if not match or value is None or str(value).strip() == "":
             continue
         rule_id = str(value)
