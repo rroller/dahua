@@ -15,6 +15,7 @@ listing oldest first in pages of a chosen size.
 
 import json
 import logging
+import math
 
 from custom_components.dahua import media_source as media_source_module
 from custom_components.dahua import rpc2 as rpc2_module
@@ -131,7 +132,9 @@ async def test_what_the_cap_drops_is_the_oldest():
 
 
 async def test_the_list_ends_on_the_empty_page_and_the_finder_is_torn_down():
-    recorder = _Recorder([_clip(m) for m in range(145)], [100, 37, 8])
+    recorder = _Recorder(
+        [_clip(m) for m in range(109)], [rpc2_module.FIND_RECORDINGS_PAGE, 37, 8]
+    )
 
     await _client(recorder).async_find_recordings(0, "s", "e", max_results=3000)
 
@@ -176,7 +179,7 @@ async def test_a_recorder_that_repeats_a_page_is_stopped(caplog):
 
 async def test_a_recorder_that_never_runs_out_is_stopped(caplog):
     """Every page new, for ever: stopped at the file limit, once warned."""
-    recorder = _Recorder([_clip(0)], [100], endless="new")
+    recorder = _Recorder([_clip(0)], [rpc2_module.FIND_RECORDINGS_PAGE], endless="new")
 
     with caplog.at_level(logging.WARNING):
         records = await _client(recorder).async_find_recordings(
@@ -184,7 +187,9 @@ async def test_a_recorder_that_never_runs_out_is_stopped(caplog):
         )
 
     asked = recorder.methods.count("mediaFileFind.findNextFile")
-    assert asked == rpc2_module.FIND_RECORDINGS_MAX_FILES // 100
+    assert asked == math.ceil(
+        rpc2_module.FIND_RECORDINGS_MAX_FILES / rpc2_module.FIND_RECORDINGS_PAGE
+    )
     assert len(records) == 3000
     assert recorder.methods[-2:] == ["mediaFileFind.close", "mediaFileFind.destroy"]
     said = [r.getMessage() for r in caplog.records if "still listing" in r.getMessage()]
