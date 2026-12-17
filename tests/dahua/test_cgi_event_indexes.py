@@ -156,6 +156,11 @@ async def test_the_poller_reports_the_walk_past_on_the_channels_it_happened_on(
             raise asyncio.CancelledError()
         return answers.pop(0)
 
+    async def no_rpc2(_code):
+        # Otherwise the first motion logs in to a recorder that is not there.
+        raise ConnectionError("CGI only")
+
+    monkeypatch.setattr(client, "async_get_event_indexes_rpc2", no_rpc2)
     monkeypatch.setattr(client, "get_bytes", get_bytes)
     monkeypatch.setattr(host_module, "VIDEO_MOTION_POLL_SECONDS", 0)
     stream = object.__new__(DahuaHostEventStream)
