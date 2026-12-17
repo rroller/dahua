@@ -5410,8 +5410,16 @@ class DahuaClient:
         # aiohttp ignores it on every Python Home Assistant now runs on and
         # warns once per connector for the trouble, which is why the shared
         # connector dropped it too.
+        #
+        # SSL_CONTEXT and not ssl=False. Neither verifies the certificate, but
+        # ssl=False keeps Python's own cipher list, which has no RSA key
+        # exchange. An XVR5116HS-I3 accepts nothing else, so every CGI request
+        # reached it over HTTPS and no RPC2 one did (#1301). Imported here
+        # because host.py imports this module.
+        from .host import SSL_CONTEXT
+
         return aiohttp.ClientSession(
-            connector=aiohttp.TCPConnector(ssl=False),
+            connector=aiohttp.TCPConnector(ssl=SSL_CONTEXT),
             cookie_jar=aiohttp.CookieJar(unsafe=True),
         )
 
