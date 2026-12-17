@@ -701,7 +701,7 @@ async def test_selecting_only_a_derived_code_asks_for_its_sources(hass):
     await _settle()
 
     assert coordinator.client.attached_with == [
-        ["BackKeyLight", "DoorbellPressed", "PhoneCallDetect", "_DoTalkAction_"]
+        ["DoorbellPressed", "BackKeyLight", "PhoneCallDetect", "_DoTalkAction_"]
     ]
 
 
@@ -715,7 +715,7 @@ async def test_selecting_smart_motion_asks_for_the_codes_it_comes_from(hass):
     await _settle()
 
     assert coordinator.client.attached_with == [
-        ["CrossLineDetection", "CrossRegionDetection", "SmartMotionHuman"]
+        ["SmartMotionHuman", "CrossLineDetection", "CrossRegionDetection"]
     ]
 
 
@@ -726,7 +726,67 @@ async def test_a_selection_with_no_derived_code_is_sent_unchanged(hass):
     stream.register(coordinator)
     await _settle()
 
-    assert coordinator.client.attached_with == [["AlarmLocal", "VideoMotion"]]
+    assert coordinator.client.attached_with == [["VideoMotion", "AlarmLocal"]]
+
+
+# --- in the order the list holds them (#1299) ---------------------------------
+#
+# 0.9.87 sent a camera its codes as its list had them. 0.9.88 sorted them, and
+# an IPC-HDBW2831E-S-S2 on 2020 firmware stopped delivering motion at exactly
+# that version. Asked by hand with the same nine codes, it sent VideoMotion for
+# the first order and nothing but heartbeats for the second.
+
+
+async def test_the_default_list_is_asked_for_in_its_own_order(hass):
+    """The whole list, because the two codes SmartMotion comes from are already
+    in it and must keep their places rather than move to the end."""
+    from custom_components.dahua.const import DEFAULT_EVENTS
+
+    stream = _host_stream(hass, ADDRESS)
+    coordinator = _Coordinator(0, list(DEFAULT_EVENTS))
+    stream.register(coordinator)
+    await _settle()
+
+    assert coordinator.client.attached_with == [
+        [
+            "VideoMotion",
+            "CrossLineDetection",
+            "AlarmLocal",
+            "VideoLoss",
+            "VideoBlind",
+            "AudioMutation",
+            "CrossRegionDetection",
+            "SmartMotionHuman",
+            "SmartMotionVehicle",
+        ]
+    ]
+
+
+async def test_the_order_does_not_depend_on_which_channel_registered_first(hass):
+    """Channels of one recorder set up side by side. The request has to come out
+    the same whichever finishes first, so the lowest channel leads. The third
+    list holds both codes of the other two, so the union is no wider than it and
+    the request stays an explicit list."""
+    stream = _host_stream(hass, ADDRESS)
+    stream._by_channel = {
+        5: [_Coordinator(5, ["AlarmLocal", "VideoMotion"])],
+        2: [_Coordinator(2, ["VideoMotion", "AlarmLocal", "VideoLoss"])],
+        0: [_Coordinator(0, ["VideoLoss"])],
+    }
+    stream._events = stream._union()
+
+    assert stream._wants_all_events(stream._events) is False
+    assert stream._wire_codes() == ["VideoLoss", "VideoMotion", "AlarmLocal"]
+
+
+def test_a_code_no_registered_channel_holds_is_still_asked_for(hass):
+    """The selection is what the request is built from; the lists only order
+    it. A code must never be dropped for having no place in them."""
+    stream = _host_stream(hass, ADDRESS)
+    stream._by_channel = {0: [_Coordinator(0, ["VideoMotion", "VideoLoss"])]}
+    stream._events = frozenset({"VideoMotion", "VideoBlind", "AlarmLocal"})
+
+    assert stream._wire_codes() == ["VideoMotion", "AlarmLocal", "VideoBlind"]
 
 
 async def test_widening_the_request_does_not_broaden_it_to_all(hass):

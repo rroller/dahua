@@ -1211,11 +1211,28 @@ class DahuaHostEventStream:
         that selected one derived code look like a host whose sharing grew
         the request.
         """
-        codes = set(self._events)
-        for raw, derived in DERIVES_INTO.items():
-            if codes.intersection(derived):
-                codes.add(raw)
-        return sorted(codes)
+        # In the order the lists hold them, lowest channel first, as every
+        # version up to 0.9.87 sent them. 0.9.88 began sorting them by name, and
+        # some firmware cares. Measured by @TomTer65 on an IPC-HDBW2831E-S-S2
+        # (2.800.0000000.15.R, 2020-03-13), the default nine codes for two
+        # minutes each, walking past: VideoMotion first brought its Start and
+        # Stop twice, AlarmLocal first brought heartbeats and no event (#1299).
+        ordered = [
+            code
+            for channel in sorted(self._by_channel)
+            for coordinator in self._by_channel[channel]
+            for code in coordinator.events or []
+            if code in self._events
+        ]
+        # A stream with no channel registered still has its selection.
+        ordered += sorted(self._events.difference(ordered))
+        ordered += [
+            raw
+            for raw, derived in DERIVES_INTO.items()
+            if self._events.intersection(derived)
+        ]
+        # A dict keeps the first place each one had.
+        return list(dict.fromkeys(ordered))
 
     def _alarm_input_coordinator(self):
         """The coordinator carrying this host's alarm terminals, or None (#1090).

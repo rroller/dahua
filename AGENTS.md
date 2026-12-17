@@ -206,6 +206,12 @@ Three transports, chosen in this order:
 
 `events.transport` in diagnostics names which one is in use.
 
+**The order of the codes in the attach matters.** `_wire_codes` sends them as the
+channels' lists hold them, lowest channel first, and must not sort them: an
+IPC-HDBW2831E-S-S2 on 2020 firmware sends motion when `VideoMotion` leads the
+default list, and heartbeats with no events when the same codes go out sorted by
+name (#1299).
+
 **An event's `index` is not always a channel.** The shared stream hands an
 event to the channel its `index` names, and drops one that names none. For
 the codes in `ALARM_INPUT_EVENT_CODES` (`AlarmLocal`, and the `_AlarmLocal_`

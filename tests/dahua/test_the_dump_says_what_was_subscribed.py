@@ -161,8 +161,8 @@ def test_a_derived_selection_reports_the_codes_the_device_was_asked_for():
     block = _stream_block(_reader())
 
     assert block["subscribed_as"] == [
-        "BackKeyLight",
         "DoorbellPressed",
+        "BackKeyLight",
         "PhoneCallDetect",
         "_DoTalkAction_",
     ]
