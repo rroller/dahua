@@ -2,13 +2,12 @@
 
 The app's notify action is named after the phone, and Home Assistant keeps one
 action for each name. So an alert for one "Pixel" could arrive on the other,
-picture and all (the second review of #1284). The doubles in
-test_the_person_alert_blueprint.py cannot show that, because they are the
-actions.
+picture and all. Three reviews of #1284 each found another way to miss that a
+name was shared, the last a disabled phone called "Pixel!", so the blueprint no
+longer asks: it uses the action that is tied to the phone itself.
 
-Here Home Assistant makes the actions, from names, as it does for the app. The
-app itself is a stand-in: the real one imports the cloud integration, which
-needs packages the test environment does not have.
+Here Home Assistant makes the notify actions, from names, as it does for the app.
+The app is a stand-in (see companion_app.py).
 """
 
 import pathlib
@@ -30,6 +29,8 @@ from pytest_homeassistant_custom_component.common import (
     MockEntityPlatform,
     async_mock_service,
 )
+
+from .companion_app import PhoneAction
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BLUEPRINT = ROOT / "blueprints/automation/dahua/person_alert.yaml"
@@ -75,6 +76,15 @@ class _Phones:
     def __init__(self, hass):
         self.hass = hass
         self._pushes = []
+        self._actions = None
+
+    def _notify_action_of(self, device_id):
+        """The action whose target is this phone, as the app looks it up."""
+        ((_, phone),) = dr.async_get(self.hass).async_get(device_id).identifiers
+        for action, target in self._actions.registered_targets.items():
+            if target == phone:
+                return action
+        return None
 
     async def register(self, *phones):
         """Register (id, name) or (id, name, can_push) and give the device ids."""
@@ -99,14 +109,15 @@ class _Phones:
                 name=name,
             )
             ids.append(device.id)
-        actions = _AppActions(names, self._pushes)
-        await actions.async_setup(self.hass, "mobile_app", "mobile_app")
-        await actions.async_register_services()
+        self._actions = _AppActions(names, self._pushes)
+        await self._actions.async_setup(self.hass, "mobile_app", "mobile_app")
+        await self._actions.async_register_services()
+        PhoneAction(self.hass, self._notify_action_of)
         await self.hass.async_block_till_done()
         return ids
 
     async def alert(self, picked):
-        """Make the automation for these phones and let the camera see a person."""
+        """Make an automation for each phone and let the camera see a person."""
         dahua = MockConfigEntry(domain="dahua")
         dahua.add_to_hass(self.hass)
         camera = dr.async_get(self.hass).async_get_or_create(
@@ -126,11 +137,16 @@ class _Phones:
         blueprint = yaml_util.load_yaml(str(BLUEPRINT))
         declared = blueprint.pop("blueprint")["input"]
         values = {n: f["default"] for n, f in declared.items() if "default" in f}
-        values.update({"camera": CAMERA, "phones": picked, "quiet": 0})
+        values.update({"camera": CAMERA, "quiet": 0})
         assert await async_setup_component(
             self.hass,
             automation.DOMAIN,
-            {automation.DOMAIN: [yaml_util.substitute(blueprint, values)]},
+            {
+                automation.DOMAIN: [
+                    yaml_util.substitute(blueprint, {**values, "phone": phone})
+                    for phone in picked
+                ]
+            },
         )
         await self.hass.async_block_till_done()
         self.hass.bus.async_fire(
@@ -152,10 +168,15 @@ def phones(hass):
     return _Phones(hass)
 
 
+def _has_the_picture(push):
+    return push.get("data", {}).get("image", "").startswith("/media/local/person_")
+
+
 @pytest.mark.parametrize("picked", [0, 1])
 @pytest.mark.parametrize("other", ["Pixel", "pixel", "Pixel!"])
 async def test_only_the_phone_that_was_picked_is_told(phones, picked, other):
-    """Names that make the same action name are the same name here."""
+    """Names that make the same action name are the same name here. The phone that
+    registered last has the action, so only that one can be sent the picture."""
     ids = await phones.register(("a", "Pixel"), ("b", other))
     await phones.alert([ids[picked]])
 
@@ -163,8 +184,8 @@ async def test_only_the_phone_that_was_picked_is_told(phones, picked, other):
     assert phone == ("a", "b")[picked]
     push = phones.sent[phone]
     assert push["title"] == "Person at Driveway"
-    assert "same name" in push["message"]
-    assert "data" not in push
+    assert _has_the_picture(push) is (phone == "b")
+    assert ("same name" in push["message"]) is (phone == "a")
 
 
 async def test_both_phones_of_one_name_are_each_told_once(phones):
@@ -180,17 +201,8 @@ async def test_phones_with_their_own_names_get_the_picture(phones):
 
     assert set(phones.sent) == {"a", "b"}
     for push in phones.sent.values():
-        assert push["data"]["image"].startswith("/media/local/person_driveway_main_")
+        assert _has_the_picture(push)
         assert "same name" not in push["message"]
-
-
-async def test_a_shared_name_does_not_cost_the_other_phones_their_picture(phones):
-    ids = await phones.register(("a", "Pixel"), ("b", "Pixel"), ("c", "Tablet"))
-    await phones.alert([ids[0], ids[2]])
-
-    assert set(phones.sent) == {"a", "c"}
-    assert "data" not in phones.sent["a"]
-    assert "image" in phones.sent["c"]["data"]
 
 
 async def test_a_phone_renamed_for_its_owner_still_gets_the_picture(hass, phones):
@@ -200,76 +212,44 @@ async def test_a_phone_renamed_for_its_owner_still_gets_the_picture(hass, phones
     await phones.alert([ids[0]])
 
     assert set(phones.sent) == {"a"}
-    assert "image" in phones.sent["a"]["data"]
+    assert _has_the_picture(phones.sent["a"])
 
 
-async def test_a_phone_that_cannot_be_pushed_to_is_skipped(phones):
+async def test_a_phone_that_cannot_be_pushed_to_is_told_nothing(phones):
     ids = await phones.register(("a", "Old", False), ("b", "Tablet"))
-    await phones.alert(ids)
+    await phones.alert([ids[0]])
 
-    assert set(phones.sent) == {"b"}
-
-
-async def _entry_with_an_entity(hass, title, domain="demo", name="Something else"):
-    """Another integration, with a device and an entity of its own."""
-    entry = MockConfigEntry(domain=domain, title=title)
-    entry.add_to_hass(hass)
-    device = dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id, identifiers={(domain, "x")}, name=name
-    )
-    entity = er.async_get(hass).async_get_or_create(
-        "sensor", domain, "x", device_id=device.id, config_entry=entry
-    )
-    hass.states.async_set(entity.entity_id, "1")
+    assert phones.sent == {}
 
 
+@pytest.mark.parametrize("other", ["Pixel", "Pixel!"])
 @pytest.mark.parametrize("picked", [0, 1])
-@pytest.mark.parametrize("title", ["mobile_app", "Pixel"])
-async def test_another_integrations_title_does_not_hide_the_other_phone(
-    hass, phones, picked, title
+async def test_a_phone_disabled_here_never_gets_anothers_alert(
+    hass, phones, picked, other
 ):
-    """Home Assistant finds an entry by its title before it tries the domain
-    (the third review of #1284)."""
-    ids = await phones.register(("a", "Pixel"), ("b", "Pixel"))
-    await _entry_with_an_entity(hass, title)
+    """The other phone has no states left, and the app keeps its action all the
+    same. "Pixel!" is the fourth review: its name isn't even the one looked for."""
+    ids = await phones.register(("a", "Pixel"), ("b", other))
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_device(registry, ids[1 - picked]):
+        registry.async_update_entity(
+            entity.entity_id, disabled_by=er.RegistryEntryDisabler.USER
+        )
+        hass.states.async_remove(entity.entity_id)
     await phones.alert([ids[picked]])
 
     assert set(phones.sent) == {("a", "b")[picked]}
-    (push,) = phones.sent.values()
-    assert "data" not in push
 
 
-@pytest.mark.parametrize("title", ["mobile_app", "Pixel"])
-async def test_another_integrations_title_does_not_cost_the_picture(
-    hass, phones, title
-):
-    ids = await phones.register(("a", "Pixel"), ("b", "Tablet"))
-    await _entry_with_an_entity(hass, title)
-    await phones.alert([ids[0]])
-
-    assert set(phones.sent) == {"a"}
-    assert "image" in phones.sent["a"]["data"]
-
-
-async def test_a_device_without_the_app_may_have_the_phones_name(hass, phones):
-    """A router often lists the phone too. It has no action to take the alert."""
-    ids = await phones.register(("a", "Pixel"))
-    await _entry_with_an_entity(hass, "Router", name="Pixel")
-    await phones.alert(ids)
-
-    assert "image" in phones.sent["a"]["data"]
-
-
-async def test_a_phone_disabled_here_still_counts(hass, phones):
-    """It has no states left, and the app keeps its action all the same."""
-    ids = await phones.register(("a", "Pixel"), ("b", "Pixel"))
+async def test_a_disabled_phone_without_an_action_is_told_nothing(hass, phones):
+    """No picture and no entity to send words through: still not the other one."""
+    ids = await phones.register(("a", "Pixel"), ("b", "Pixel!"))
     registry = er.async_get(hass)
-    for entity in er.async_entries_for_device(registry, ids[1]):
+    for entity in er.async_entries_for_device(registry, ids[0]):
         registry.async_update_entity(
-            entity.entity_id, disabled_by=er.RegistryEntryDisabler.DEVICE
+            entity.entity_id, disabled_by=er.RegistryEntryDisabler.USER
         )
         hass.states.async_remove(entity.entity_id)
     await phones.alert([ids[0]])
 
-    assert set(phones.sent) == {"a"}
-    assert "data" not in phones.sent["a"]
+    assert phones.sent == {}

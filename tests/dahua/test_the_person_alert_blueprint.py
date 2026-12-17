@@ -31,6 +31,8 @@ from pytest_homeassistant_custom_component.common import (
     async_mock_service,
 )
 
+from .companion_app import PhoneAction
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PATH = "blueprints/automation/dahua/person_alert.yaml"
 CARD = "dashboard/person-alert-card.js"
@@ -45,7 +47,7 @@ def _blueprint():
 
 
 class _House:
-    """A camera, two phones, and whatever the automation did with them."""
+    """Two cameras, two phones, and whatever the automation did with them."""
 
     def __init__(self, hass):
         self.hass = hass
@@ -87,8 +89,13 @@ class _House:
             ).id
             for name in ("My Phone", "Tablet")
         ]
+        self.actions = dict(
+            zip(self.phones, ("mobile_app_my_phone", "mobile_app_tablet"))
+        )
+        PhoneAction(hass, self.actions.get)
         for phone in self.phones:
             self.can_be_notified(phone)
+        self.words = async_mock_service(hass, "notify", "send_message")
         self.snapshots = async_mock_service(hass, "camera", "snapshot")
         self.sent = async_mock_service(hass, "notify", "mobile_app_my_phone")
         self.sent_to_tablet = async_mock_service(hass, "notify", "mobile_app_tablet")
@@ -103,6 +110,7 @@ class _House:
             config_entry=self.app,
         )
         self.hass.states.async_set(entity.entity_id, state)
+        return entity.entity_id
 
     def phone_without_notifications(self):
         """A phone with the app, and no notify action for it."""
@@ -138,7 +146,7 @@ class _House:
         }
         # No quiet minutes unless a test is about them: the run would still be
         # going, and async_block_till_done waits for it in real time.
-        values.update({"camera": CAMERA, "phones": self.phones, "quiet": 0, **inputs})
+        values.update({"camera": CAMERA, "phone": self.phones[0], "quiet": 0, **inputs})
         return yaml_util.substitute(blueprint, values)
 
     async def see(self, **event):
@@ -160,7 +168,7 @@ def _crossing(kind="Human", height=None, code="CrossRegionDetection"):
     return {"Code": code, "action": "Start", "data": {"Object": seen}}
 
 
-async def test_a_person_sends_the_picture_to_every_phone(house):
+async def test_a_person_sends_the_picture_to_the_phone(house):
     await house.start()
     await house.see(**_crossing())
 
@@ -170,8 +178,9 @@ async def test_a_person_sends_the_picture_to_every_phone(house):
     assert re.fullmatch(r"/media/person_driveway_main_\d{8}_\d{6}_[0-9a-z]+\.jpg", path)
 
     (sent,) = house.sent
-    assert len(house.sent_to_tablet) == 1
+    assert house.sent_to_tablet == house.words == []
     assert sent.data["title"] == "Person at Rear Driveway"
+    assert re.fullmatch(r"Seen at \d\d:\d\d:\d\d", sent.data["message"])
     assert sent.data["data"]["image"] == path.replace("/media/", "/media/local/")
 
 
@@ -273,18 +282,56 @@ async def test_two_alerts_in_one_second_keep_their_own_pictures(house, freezer):
     assert first.rsplit("_", 1)[0] == second.rsplit("_", 1)[0]
 
 
+async def test_two_phones_take_two_automations_and_two_pictures(house, freezer):
+    """The README says each automation saves its own."""
+    await house.start_each({}, {"phone": house.phones[1]})
+    await house.see(**_crossing())
+
+    files = [call.data["filename"] for call in house.snapshots]
+    assert len(set(files)) == 2
+    assert {
+        call.data["data"]["image"] for call in (*house.sent, *house.sent_to_tablet)
+    } == {file.replace("/media/", "/media/local/") for file in files}
+    assert len(house.sent) == len(house.sent_to_tablet) == 1
+
+
+async def test_a_picture_that_cannot_be_sent_leaves_the_words(house):
+    del house.actions[house.phones[0]]
+    entity = house.can_be_notified(house.phones[0])
+    await house.start()
+    await house.see(**_crossing())
+
+    (words,) = house.words
+    assert words.data["entity_id"] == [entity]
+    assert words.data["title"] == "Person at Rear Driveway"
+    assert "picture could not be sent" in words.data["message"]
+    assert house.sent == house.sent_to_tablet == []
+
+
 @pytest.mark.parametrize("left_behind", [False, True])
-async def test_a_phone_that_cannot_be_notified_does_not_stop_the_others(
-    house, left_behind
+async def test_a_phone_that_cannot_be_notified_does_not_break_the_alert(
+    house, left_behind, caplog
 ):
     phone = house.phone_without_notifications()
     if left_behind:
         # What stays of the entity once the app gives up its push token.
         house.can_be_notified(phone, state="unavailable")
-    await house.start(phones=[phone, *house.phones])
-    await house.see(**_crossing())
+    await house.start(phone=phone, quiet=2)
+    house.hass.bus.async_fire(
+        "dahua_event_received", {"device_id": house.camera, **_crossing()}
+    )
+    for _ in range(100):
+        await asyncio.sleep(0)
 
-    assert len(house.sent) == len(house.sent_to_tablet) == 1
+    assert len(house.snapshots) == 1
+    assert house.sent == house.sent_to_tablet == house.words == []
+    # Nothing to send words through is not asked to send them.
+    assert "invalid entity" not in caplog.text
+    # It got as far as the quiet minutes, so the run did not die on the way.
+    (running,) = house.hass.states.async_all("automation")
+    assert running.attributes["current"] == 1
+    async_fire_time_changed(house.hass, dt_util.utcnow() + timedelta(minutes=3))
+    await house.hass.async_block_till_done()
 
 
 async def test_something_small_is_left_out_only_when_asked(house):
@@ -340,13 +387,13 @@ def test_the_form_offers_only_this_integrations_cameras_and_app_devices():
     assert fields["camera"]["selector"]["entity"]["filter"] == [
         {"integration": "dahua", "domain": "camera"}
     ]
-    assert fields["phones"]["selector"]["device"] == {
-        "multiple": True,
+    # One phone: the action that names it exactly cannot take a list.
+    assert fields["phone"]["selector"]["device"] == {
         "filter": [{"integration": "mobile_app"}],
     }
 
 
-def test_only_the_camera_and_the_phones_have_to_be_chosen():
+def test_only_the_camera_and_the_phone_have_to_be_chosen():
     fields = _blueprint()["blueprint"]["input"]
 
     assert {n: f["default"] for n, f in fields.items() if "default" in f} == {

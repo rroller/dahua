@@ -65,7 +65,7 @@ Pressed** sensor turns on, as many times as you set. See
 ### Person alert with a snapshot
 
 Sends your phone a picture when a camera sees a person. Pick the camera and the
-phones; the rest is optional.
+phone; the rest is optional.
 
 [![Import the blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frroller%2Fdahua%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fdahua%2Fperson_alert.yaml)
 
@@ -77,9 +77,11 @@ phones; the rest is optional.
   measured up to 12% of the picture's height and people 14.6% or more, so 13% kept
   them apart. Yours depends on where the camera is. It can also leave out a person
   who is mostly hidden.
-- **Give each phone its own name in the app.** Home Assistant sends pictures by the
-  phone's name, so it cannot tell two of the same name apart. Such a phone still gets
-  the alert, without the picture. An old registration of the same phone counts too.
+- **One phone for each automation.** For another phone, make another automation. Each
+  saves its own picture, so two phones on one camera means two pictures of each person.
+- **Give each phone its own name in the app.** Of two that share a name, Home Assistant
+  can send pictures to only one. The other still gets the alert, without the picture. An
+  old registration of the same phone counts too.
 - **Pictures are kept until you delete them.** They go in Home Assistant's media
   folder as `person_<camera entity>_<date>_<time>_<id>.jpg`. To delete those older than 30 days,
   add this to `configuration.yaml`, restart, and run

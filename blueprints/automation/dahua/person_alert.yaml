@@ -4,8 +4,8 @@ blueprint:
     Sends your phone a picture when a Dahua camera sees a person.
 
 
-    Pick the camera and one or more phones. The camera has to tell people
-    apart from other movement, and **SmartMotionHuman** has to be among the
+    Pick the camera and the phone. For another phone, make another automation.
+    The camera has to tell people apart from other movement, and **SmartMotionHuman** has to be among the
     events selected for it in the Dahua integration. Some older cameras call
     any movement a person, so check a few alerts before relying on them.
 
@@ -29,15 +29,14 @@ blueprint:
           filter:
             - integration: dahua
               domain: camera
-    phones:
-      name: Phones
+    phone:
+      name: Phone
       description: >-
-        One or more phones or tablets with the Home Assistant app. One that
-        cannot receive notifications is skipped. Give each its own name in the
-        app: one that shares its name gets the alert without the picture.
+        A phone or tablet with the Home Assistant app. Give each of yours its
+        own name in the app: of two that share a name, one gets its alerts
+        without the picture.
       selector:
         device:
-          multiple: true
           filter:
             - integration: mobile_app
     smallest:
@@ -80,7 +79,7 @@ variables:
   camera: !input camera
   smallest: !input smallest
   page: !input page
-  phones: !input phones
+  phone: !input phone
 
 triggers:
   - trigger: event
@@ -121,68 +120,48 @@ actions:
       entity_id: !input camera
     data:
       filename: "/media/{{ file }}"
-  # An action that does not exist stops the whole run, whatever
-  # continue_on_error says. The app has a notify entity exactly when it has the
-  # action, so a phone without a working one is left out.
-  - repeat:
-      for_each: >-
-        {% set found = namespace(phones=[]) %}
-        {% for phone in phones %}
-          {% if device_entities(phone) | select('match', 'notify[.]')
-            | reject('is_state', 'unavailable') | list %}
-            {% set found.phones = found.phones + [phone] %}
-          {% endif %}
-        {% endfor %}
-        {{ found.phones }}
-      sequence:
-        # The action that carries a picture is named after the phone, and phones
-        # of the same name share one, so it can reach a phone nobody picked.
-        # Such a phone is sent words through its own entity instead.
-        - variables:
-            name: "{{ device_attr(repeat.item, 'name') | slugify }}"
-            # Phones are told by the app's own identifier. Looking them up by
-            # integration name is not safe: an entry with that title wins. The
-            # second list is for a phone that is disabled here, which has no
-            # states and keeps its action. Anything but the picked phone alone
-            # counts as shared, and so does finding nothing.
-            shared: >-
-              {% set found = namespace(phones=[]) %}
-              {% for device in (states | map(attribute='entity_id') | list
-                + integration_entities(device_attr(repeat.item, 'name')) | list)
-                | map('device_id') | reject('none') | unique %}
-                {% if 'mobile_app' in device_attr(device, 'identifiers') | map('first')
-                  and device_attr(device, 'name') | slugify == name %}
-                  {% set found.phones = found.phones + [device] %}
-                {% endif %}
-              {% endfor %}
-              {{ found.phones != [repeat.item] }}
-        - if: "{{ shared }}"
-          then:
-            - action: notify.send_message
-              continue_on_error: true
-              target:
-                entity_id: "{{ device_entities(repeat.item) | select('match', 'notify[.]') | first }}"
-              data:
-                title: "Person at {{ place }}"
-                message: >-
-                  Seen at {{ now().strftime('%H:%M:%S') }}. No picture, because
-                  another device with the app has the same name as this one.
-          else:
-            - action: "notify.mobile_app_{{ name }}"
-              continue_on_error: true
-              data:
-                title: "Person at {{ place }}"
-                message: "Seen at {{ now().strftime('%H:%M:%S') }}"
-                data:
-                  image: "/media/local/{{ file }}"
-                  ttl: 0
-                  priority: high
-                  channel: Person alerts
-                  clickAction: "{{ tap }}"
-                  url: "{{ tap }}"
-                  actions:
-                    - action: URI
-                      title: Live view
-                      uri: "{{ live }}"
+  # The app's own device action, and not notify.mobile_app_<name>: phones whose
+  # names make the same action name share one action, so the picture could reach a
+  # phone nobody picked. This one finds the phone that was picked, or fails.
+  - variables:
+      sent: false
+  - continue_on_error: true
+    sequence:
+      - domain: mobile_app
+        type: notify
+        device_id: !input phone
+        title: "Person at {{ place }}"
+        message: "Seen at {{ now().strftime('%H:%M:%S') }}"
+        data:
+          image: "/media/local/{{ file }}"
+          ttl: 0
+          priority: high
+          channel: Person alerts
+          clickAction: "{{ tap }}"
+          url: "{{ tap }}"
+          actions:
+            - action: URI
+              title: Live view
+              uri: "{{ live }}"
+      - variables:
+          sent: true
+  # It fails for a phone that lost its action to another of the same name. The
+  # phone's own notify entity still reaches it, with words only.
+  - variables:
+      own_entity: >-
+        {{ device_entities(phone) | select('match', 'notify[.]')
+          | reject('is_state', 'unavailable') | list }}
+  - if: "{{ not sent and own_entity != [] }}"
+    then:
+      - action: notify.send_message
+        continue_on_error: true
+        target:
+          entity_id: "{{ own_entity | first }}"
+        data:
+          title: "Person at {{ place }}"
+          message: >-
+            Seen at {{ now().strftime('%H:%M:%S') }}. The picture could not be
+            sent to this phone. Check that no other device with the app has the
+            same name.
   - delay:
       minutes: !input quiet
