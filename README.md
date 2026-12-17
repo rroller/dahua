@@ -1555,6 +1555,8 @@ Dahua devices write a line to their own log for every login, and each request th
 2. **Raise the poll interval** to 120–180 seconds. Settings you change from the Dahua app will take that long to appear in Home Assistant; motion and other events are unaffected.
 3. **Keep the integration up to date.** Config reads are cached, channels of one NVR share a single read, and a device that stops answering is backed off rather than retried at the same rate.
 
+The option **Read configuration over one RPC2 session per device** (Settings → Devices & services → Dahua → Configure) also helps where the firmware serves RPC2: settings are then read over one logged-in session rather than a separately authenticated call each. On one 19-channel recorder it also cut the integration's startup from 165 s to 53 s, with live view, infrared controls and motion events still working ([#1232](https://github.com/rroller/dahua/issues/1232)). That is one recorder, not a promise for others. The option is off by default because not every firmware serves RPC2; if anything stops working after turning it on, turn it off again.
+
 This reduces the entries; it does not eliminate them. A device that is polled will log logins.
 
 # Local development
