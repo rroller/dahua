@@ -79,7 +79,9 @@ def run(monkeypatch, caplog):
         stream._received_data = False
         stream._failing = False
         stream._consecutive_failures = 0
-        stream._by_channel = {0: [SimpleNamespace(poll_video_motion=polling)]}
+        stream._by_channel = {
+            0: [SimpleNamespace(poll_video_motion=polling, events=[])]
+        }
         stream._owner = SimpleNamespace(client=_Attaches(clock, lifetimes))
         stream._dispatch_events = lambda *a, **k: None
         stream._async_reconcile_latched_events = _nothing
