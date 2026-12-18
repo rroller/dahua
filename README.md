@@ -1111,6 +1111,7 @@ sensor after its rule is deleted from the device.
 | 8     | Unlock |
 | 9     | Unlock failed |
 | 11    | Device rebooted |
+| 15    | Sent by an AD110 each time the integration reconnects, with nobody at the button ([#1305](https://github.com/rroller/dahua/issues/1305)). Not a ring |
 
 # Services and Entities
 Note for ease of use, the integration tries to determine if your device supports certain services and entities and will conditionally add them. That is sometimes hard to determine, so where it is unclear the entity is added anyway — an extra entity you can disable is friendlier than a flow complicated enough to be wrong. The "door open state" on doorbells is an example: not every doorbell has one.
