@@ -12,7 +12,8 @@ blueprint:
 
     Each alert saves a picture in Home Assistant's media folder, named
     `person_<camera entity>_<date>_<time>_<id>.jpg`. Nothing deletes them; the
-    README shows how to.
+    README shows how to. If your media folder is not `/media`, say where it is
+    under Media folder.
 
 
     Tapping the alert opens the live camera, or the snapshot itself if you
@@ -71,6 +72,17 @@ blueprint:
       default: ""
       selector:
         text:
+    folder:
+      name: Media folder
+      description: >-
+        Where Home Assistant keeps local media, which is where the picture has
+        to be saved for the alert to show it. `/media` on Home Assistant OS and
+        in a container, `media` in the configuration folder on a Core install,
+        or the folder named under `homeassistant:` → `media_dirs:` → `local:`
+        in `configuration.yaml` if you set one.
+      default: /media
+      selector:
+        text:
 
 mode: single
 max_exceeded: silent
@@ -80,6 +92,7 @@ variables:
   smallest: !input smallest
   page: !input page
   phone: !input phone
+  folder: !input folder
 
 triggers:
   - trigger: event
@@ -119,7 +132,7 @@ actions:
     target:
       entity_id: !input camera
     data:
-      filename: "/media/{{ file }}"
+      filename: "{{ folder | regex_replace('/+$', '') }}/{{ file }}"
   # The app's own device action, and not notify.mobile_app_<name>: phones whose
   # names make the same action name share one action, so the picture could reach a
   # phone nobody picked. This one finds the phone that was picked, or fails.

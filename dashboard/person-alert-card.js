@@ -199,7 +199,7 @@ class PersonAlertCard extends HTMLElement {
     const { big, img, caption } = this._el;
     big.src = img.src;
     big.alt = img.alt;
-    caption.textContent = this._time(this._file);
+    caption.textContent = this._time(this._shown);
     this._place(1, 0, 0);
   }
 
@@ -407,16 +407,22 @@ class PersonAlertCard extends HTMLElement {
     }
     if (this._file !== file) return; // another one was picked meanwhile
     if (!url) return this._gone(file);
-    const { img, picture } = this._el;
-    img.onload = () => {
+    // Loaded off the page, so the picture on it, its description and the
+    // time the full screen view gives it change together. Until then the last
+    // one stays, still described as itself (the review of #1284).
+    const next = new Image();
+    next.onload = () => {
       if (this._file !== file) return;
+      const { img, picture } = this._el;
+      img.src = url;
+      img.alt = `${this._config.name}, ${this._time(file)}`;
+      this._shown = file;
       picture.hidden = false;
       this._say(`Seen ${this._time(file)}`);
       if (this._el.dialog.open) this._fill();
     };
-    img.onerror = () => this._file === file && this._gone(file);
-    img.alt = `${this._config.name}, ${this._time(file)}`;
-    img.src = url;
+    next.onerror = () => this._file === file && this._gone(file);
+    next.src = url;
   }
 
   _gone(file) {

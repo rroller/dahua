@@ -93,6 +93,13 @@ phone; the rest is optional.
       find /media -maxdepth 1 -type f -name 'person_*_????????_??????_*.jpg' -mmin +43200 -delete
   ```
 
+  `/media` is Home Assistant's media folder on Home Assistant OS and in a container.
+  On a Core install it is `media` in the configuration folder, and
+  `homeassistant:` → `media_dirs:` → `local:` in `configuration.yaml` can name
+  another. If yours is not `/media`, put it in the blueprint's **Media folder**
+  setting and in the `find` command, or the picture is not saved where the alert
+  looks for it.
+
 **Optional: open the snapshot when you tap the alert.** Without this, a tap opens the
 live camera. With it, a tap opens the picture that alert was about, with a button for
 the live camera and a list of earlier alerts by day. Tap the picture to zoom in on it,

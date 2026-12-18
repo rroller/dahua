@@ -184,6 +184,29 @@ async def test_a_person_sends_the_picture_to_the_phone(house):
     assert sent.data["data"]["image"] == path.replace("/media/", "/media/local/")
 
 
+# Home Assistant's own media folder is /media only in a container. On a Core
+# install it is media/ in the configuration folder, and media_dirs can name any
+# other (the review of #1284). The picture is still reached as local media.
+
+
+@pytest.mark.parametrize(
+    ("folder", "saved_in"),
+    [
+        ("/srv/house/media", "/srv/house/media/"),
+        ("/srv/house/media/", "/srv/house/media/"),
+        ("/config/media", "/config/media/"),
+    ],
+)
+async def test_the_picture_is_saved_in_the_media_folder_named(house, folder, saved_in):
+    await house.start(folder=folder)
+    await house.see(**_crossing())
+
+    path = house.snapshots[0].data["filename"]
+    file = path.removeprefix(saved_in)
+    assert re.fullmatch(r"person_driveway_main_\d{8}_\d{6}_[0-9a-z]+\.jpg", file)
+    assert house.sent[0].data["data"]["image"] == f"/media/local/{file}"
+
+
 async def test_a_tap_opens_the_live_camera_without_the_page(house):
     await house.start()
     await house.see(**_crossing())
@@ -400,6 +423,7 @@ def test_only_the_camera_and_the_phone_have_to_be_chosen():
         "smallest": 0,
         "quiet": 2,
         "page": "",
+        "folder": "/media",
     }
 
 
@@ -421,11 +445,14 @@ def test_every_input_is_declared_and_read():
 
 async def test_the_readmes_clean_up_finds_the_pictures(house):
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    (pattern,) = re.findall(r"find /media .* -name '([^']+)'", readme)
+    ((folder, pattern),) = re.findall(r"find (\S+) .* -name '([^']+)'", readme)
     await house.start()
     await house.see(**_crossing())
 
-    file = house.snapshots[0].data["filename"].removeprefix("/media/")
+    # The command looks in the folder the blueprint saves to by default.
+    assert folder == _blueprint()["blueprint"]["input"]["folder"]["default"]
+    saved_in, file = house.snapshots[0].data["filename"].rsplit("/", 1)
+    assert saved_in == folder
     assert fnmatch.fnmatchcase(file, pattern)
 
 
