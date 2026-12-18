@@ -448,6 +448,21 @@ async def test_all_is_sent_as_the_word_rather_than_a_list():
     assert "codes=[All]" in session.urls[0], session.urls
 
 
+async def test_all_among_other_codes_is_sent_as_all_alone():
+    """A user can select All alongside other codes. The device is asked for
+    [All] and nothing else, which is what the dump's `subscribed_as` reports
+    for such a list (the review of #1300)."""
+    session = _RecordingSession(chunks=[])
+    client = DahuaClient("u", "p", "d", 80, 554, session)
+
+    with pytest.raises(EventStreamClosed):
+        await client.stream_events(
+            lambda data, channel: None, ["VideoMotion", "All", "AlarmLocal"], 0
+        )
+
+    assert "codes=[All]&" in session.urls[0], session.urls
+
+
 async def test_a_boundary_split_across_two_chunks_is_still_assembled():
     """#995's second half.
 

@@ -182,6 +182,30 @@ def test_the_selection_is_still_the_selection_when_the_request_was_widened():
     assert "_DoTalkAction_" in block["subscribed_as"]
 
 
+def test_all_selected_with_other_codes_is_reported_as_All():
+    """The stream did not choose [All] here; the user did, alongside other
+    codes. `stream_events` sends `codes=[All]` for any list holding it, so the
+    other codes never reached the device (the review of #1300, and
+    test_all_among_other_codes_is_sent_as_all_alone in test_event_stream)."""
+    selected = frozenset({"All", "VideoMotion", "AlarmLocal"})
+    dahua._HOST_STREAMS[ADDRESS] = _stream(_events=selected, _using_all_events=False)
+
+    block = _stream_block(_reader())
+
+    assert block["subscribed_as"] == ["All"]
+    assert block["attached_events"] == ["AlarmLocal", "All", "VideoMotion"]
+
+
+def test_a_stream_the_dump_cannot_ask_reports_All_the_same_way():
+    """The fallback for an object that is not a real stream reads the
+    selection, and has to say the same thing about a list holding All."""
+    dahua._HOST_STREAMS[ADDRESS] = SimpleNamespace(
+        _task=_Task(), _events=frozenset({"All", "VideoMotion"})
+    )
+
+    assert _stream_block(_reader())["subscribed_as"] == ["All"]
+
+
 def test_a_stream_with_no_selection_at_all_does_not_break_the_dump():
     """`_wire_codes` reads the selection, and the dump reaches it on a stream
     that may never have been given one. Empty, not a raise: diagnostics is what
