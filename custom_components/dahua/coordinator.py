@@ -1055,9 +1055,13 @@ DOORBELL_STATE_EVENTS = {8: "DoorUnlocked", 9: "DoorUnlockFailed"}
 # that had already raised the sensor from States 1 and 2. Nothing was missed and
 # the reporter was asked for it anyway.
 #
+# #1305 is an AD110 on 1.000.00AC006.0.R (build 2020-09-22) sending 15 each time
+# the integration reconnects to it, with nobody at the button. 15 is in no list
+# documented above; that one report is the whole of what is known about it.
+#
 # Deliberately not merged into DOORBELL_STATE_EVENTS: these raise no event of
 # their own. They are only reasons not to complain.
-DOORBELL_KNOWN_QUIET_STATES = frozenset({4, 5, 6, 7, 11})
+DOORBELL_KNOWN_QUIET_STATES = frozenset({4, 5, 6, 7, 11, 15})
 
 
 def event_payload(event: dict) -> dict:
@@ -5311,7 +5315,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             "%s reported doorbell call state %r, which this integration does "
             "not recognise, so no button press was raised. Known states are "
             "1 and 2 for ringing, 8 and 9 for unlock, 0 for idle, and "
-            "4, 5, 6, 7 and 11 for call handling that is not a ring. If the "
+            "4, 5, 6, 7, 11 and 15 for call handling that is not a ring. If the "
             "doorbell was ringing when this appeared, please report this state "
             "number at %s so it can be added",
             self.get_device_name(),

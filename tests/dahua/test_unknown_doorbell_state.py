@@ -190,3 +190,39 @@ def test_the_message_still_lists_what_is_known(caplog):
     message = _complaints(caplog)[0].getMessage()
     for state in sorted(DOORBELL_KNOWN_QUIET_STATES):
         assert str(state) in message, "the message does not mention %d" % state
+
+
+# --- #1305: 15 on reconnect ---------------------------------------------------
+#
+# An AD110 on 1.000.00AC006.0.R sends BackKeyLight State 15 each time the
+# integration reconnects to it, with nobody at the button, and the warning asked
+# its owner to report it. They did, and said it was not a ring.
+
+
+def test_the_state_fifteen_from_1305_is_not_worth_reporting(caplog):
+    """Named rather than left to the parametrised test above, which takes its
+    values from the set and so would pass just the same with 15 taken out."""
+    assert 15 in DOORBELL_KNOWN_QUIET_STATES
+    c = _coordinator()
+
+    c._note_unknown_doorbell_state(15, "15")
+
+    assert _complaints(caplog) == []
+
+
+@pytest.mark.parametrize("state", [13, 14, 16])
+def test_the_states_beside_fifteen_are_still_reported(state, caplog):
+    """Only the number that was reported goes quiet, not a range around it."""
+    c = _coordinator()
+
+    c._note_unknown_doorbell_state(state, str(state))
+
+    said = _complaints(caplog)
+    assert len(said) == 1
+    assert "state %r," % str(state) in said[0].getMessage()
+
+
+def test_fifteen_is_still_not_a_ring():
+    """Quiet means no warning, not a press: 15 must not become a ring."""
+    assert 15 not in DOORBELL_RINGING_STATES
+    assert 15 not in DOORBELL_STATE_EVENTS
