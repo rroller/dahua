@@ -142,10 +142,10 @@ def test_the_readme_links_to_where_the_file_is():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     links = re.findall(r"blueprint_import/\?blueprint_url=(\S+?)\)", readme)
 
-    assert len(links) == 2, "the README's import links for the blueprint"
+    base = "https%3A%2F%2Fgithub.com%2Frroller%2Fdahua%2Fblob%2Fmain%2F"
+
+    assert links.count(base + PATH.replace("/", "%2F")) == 2
+    # And every button, whichever blueprint it is for, names a file that is here.
     for link in links:
-        assert link == (
-            "https%3A%2F%2Fgithub.com%2Frroller%2Fdahua%2Fblob%2Fmain%2F"
-            + PATH.replace("/", "%2F")
-        )
-    assert (ROOT / PATH).is_file()
+        assert link.startswith(base)
+        assert (ROOT / link.removeprefix(base).replace("%2F", "/")).is_file(), link
