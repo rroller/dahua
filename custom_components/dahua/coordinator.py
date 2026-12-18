@@ -7423,8 +7423,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
 
     def supports_infrared_light(self) -> bool:
         """
-        Returns true if this camera has an infrared light.  For example, the IPC-HDW3849HP-AS-PV does not, but most
-        others do. I don't know of a better way to detect this
+        Returns true if this camera has an infrared light. For example, the
+        IPC-HDW3849HP-AS-PV does not, while dual-light -AS-PV models that
+        declare a banked InfraredLight row in Lighting_V2 do.
         """
         if not self._supports_lighting:
             return False
@@ -7449,27 +7450,40 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             # because some indoor monitors do have a camera and this says
             # nothing about those.
             return False
-        if self._lists_emitters_without_infrared():
-            return False
+        declared = self._declared_infrared_emitter()
+        if declared is not None:
+            return declared
         return (
             "-AS-PV" not in self.model
             and "-AS-NI" not in self.model
             and "LED-S2" not in self.model
         )  # IPC-HFW2439SP-SA-LED-S2 also has no infrared light
 
-    def _lists_emitters_without_infrared(self) -> bool:
-        """Whether this channel lists its lights and infrared is not among them.
+    def _declared_infrared_emitter(self) -> bool | None:
+        """Whether this channel's Lighting_V2 emitters include infrared.
 
-        The infrared half of #1094. An IPC-Color4K-X has no infrared emitter,
-        matches none of the model strings below, and so got an Infrared light
-        and an Infrared Mode select that drive nothing. Its Lighting_V2 table,
-        which the poll already reads, says so on two firmwares (2.840...28.R
-        and 35.R): one row, `LightType=WhiteLight`, with NearLight and
-        FarLight banks, and no InfraredLight row at all. `getCapsEx` agrees,
-        `LightTypeComplex: ["WhiteLight"]`, but that needs three RPC2 calls
-        and `ConfigVersion: 2` firmware, and this needs nothing.
+        Returns True when at least one banked `InfraredLight` row is declared
+        in any profile of this channel, False when banked emitters are listed
+        without `InfraredLight`, and None when no banked emitters are named
+        (so the caller falls back to the model-name exclusion list).
 
-        **Withdrawn only where the table names a real emitter.** A row counts
+        Measured on two Smart Dual Light `-AS-PV` cameras
+        (`DH-IPC-HDW3549H-AS-PV` and `DH-IPC-HFW3549T1-AS-PV`, firmware
+        `3.140.0000000.39.R,build:2025-07-18`): `Lighting_V2[0][0]` declares
+        `[0] InfraredLight` with `MiddleLight[0].Light=50`, `[1] WhiteLight`
+        with `NearLight[0].Light=50`, and `[2] AIMixLight` (agreeing with
+        `devVideoInput.getCapsEx` `LightTypeComplex: ["InfraredLight",
+        "WhiteLight", "AIMixLight"]`). Night-time tests confirmed profile 0 is
+        the live row and `Lighting_V2` drives the physical IR LED under
+        `InfraredMode`, while #1274 refuses `Manual`/`Off` writes under `AIMode`.
+
+        On the negative side (#1094), an `IPC-Color4K-X` has no infrared
+        emitter, matches none of the excluded model strings, and reports on
+        two firmwares (2.840...28.R and 35.R) one row `LightType=WhiteLight`
+        with `NearLight` and `FarLight` banks and no `InfraredLight` row at all
+        (`getCapsEx` `LightTypeComplex: ["WhiteLight"]`).
+
+        **Believed only where the table names a real emitter.** A row counts
         when it is `InfraredLight` or `WhiteLight` and carries a brightness
         bank. Measured on a DHI-NVR5464-16P-EI against `LightTypeComplex`,
         that test agreed on all 36 such rows, while `LightType` alone names
@@ -7478,10 +7492,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         bank of its own and says nothing about which emitters exist.
 
         So a device that names no lights, or only stub or composite rows,
-        keeps the model-name answer it has always had. That is not the same
-        rule as the white light's, which withdraws on any named row: absence
-        of an infrared row is only believed from a table that demonstrably
-        lists the emitters that are there.
+        returns None and keeps the model-name answer it has always had. That is
+        not the same rule as the white light's, which withdraws on any named
+        row: infrared presence or absence is only believed from a table that
+        demonstrably lists the emitters that are there.
 
         **Every profile of the channel, not the first.** The table is
         `[channel][profile][light]`, and a profile lists the lights it uses.
@@ -7494,7 +7508,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         """
         data = getattr(self, "data", None) or {}
         if not data:
-            return False
+            return None
         prefix = "table.Lighting_V2[{0}][".format(self._channel)
         emitters = set()
         for key, light in data.items():
@@ -7508,7 +7522,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 for bank in LIGHT_BRIGHTNESS_BANKS
             ):
                 emitters.add(light)
-        return bool(emitters) and INFRARED_LIGHT not in emitters
+        if not emitters:
+            return None
+        return INFRARED_LIGHT in emitters
 
     def supports_floodlightmode(self) -> bool:
         """Returns true if this camera supports floodlight mode"""

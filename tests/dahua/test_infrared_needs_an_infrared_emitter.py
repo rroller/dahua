@@ -183,13 +183,101 @@ def test_channel_ten_is_not_channel_one():
     assert _coordinator(data, channel=1).supports_infrared_light() is False
 
 
-# --- the model list still applies -------------------------------------------
+# The model list still applies when no banked emitters are declared.
 
 
-def test_a_model_already_excluded_by_name_stays_excluded():
-    data = _row({}, 0, "InfraredLight")
+def test_excluded_models_without_declared_emitters_stay_excluded():
+    """Older full-colour -AS-PV / -AS-NI / LED-S2 models without LightType
+    (or with no banked emitters at all) still stay excluded by model name."""
+    for model in (
+        "IPC-HDW3849HP-AS-PV",
+        "DH-IPC-HDW3849H-AS-NI",
+        "IPC-HFW2439SP-SA-LED-S2",
+    ):
+        assert _coordinator({}, model=model).supports_infrared_light() is False
+        assert _coordinator(None, model=model).supports_infrared_light() is False
+        assert (
+            _coordinator(
+                {"table.Lighting_V2[0][0][0].Mode": "Auto"}, model=model
+            ).supports_infrared_light()
+            is False
+        )
+        assert (
+            _coordinator(
+                _row({}, 0, "InfraredLight", banks=()), model=model
+            ).supports_infrared_light()
+            is False
+        )
+        assert (
+            _coordinator(
+                _row({}, 0, "AIMixLight", banks=()), model=model
+            ).supports_infrared_light()
+            is False
+        )
+        assert (
+            _coordinator(
+                _row({}, 0, "WhiteLight"), model=model
+            ).supports_infrared_light()
+            is False
+        )
+
+
+def test_smart_dual_light_as_pv_cameras_with_declared_infrared_keep_it():
+    """Measured on DH-IPC-HDW3549H-AS-PV and DH-IPC-HFW3549T1-AS-PV (fw 3.140):
+    Lighting_V2 declares banked InfraredLight + WhiteLight + AIMixLight."""
+    for model in ("DH-IPC-HDW3549H-AS-PV", "DH-IPC-HFW3549T1-AS-PV"):
+        data = _row({}, 0, "InfraredLight", banks=("MiddleLight",))
+        _row(data, 1, "WhiteLight", banks=("NearLight",))
+        _row(data, 2, "AIMixLight", banks=())
+
+        assert _coordinator(data, model=model).supports_infrared_light() is True
+
+
+def test_excluded_models_with_banked_infrared_in_any_profile_keep_it():
+    """-AS-NI and LED-S2 models declaring banked InfraredLight in profile 1
+    also keep infrared controls."""
+    for model in ("DH-IPC-HDW3849H-AS-NI", "IPC-HFW2439SP-SA-LED-S2"):
+        data = _row({}, 0, "WhiteLight", profile=0)
+        _row(data, 0, "InfraredLight", banks=("MiddleLight",), profile=1)
+
+        assert _coordinator(data, model=model).supports_infrared_light() is True
+
+
+def test_excluded_model_does_not_inherit_infrared_from_another_channel():
+    """Channel 1 or 10 having banked InfraredLight must not leak to channel 0 or 1."""
+    data = _row({}, 0, "WhiteLight", channel=0, profile=0)
+    _row(data, 0, "InfraredLight", channel=1, profile=0)
+    _row(data, 0, "InfraredLight", channel=10, profile=0)
 
     assert (
-        _coordinator(data, model="IPC-HDW3849HP-AS-PV").supports_infrared_light()
+        _coordinator(
+            data, model="IPC-HDW3849HP-AS-PV", channel=0
+        ).supports_infrared_light()
         is False
     )
+    assert (
+        _coordinator(
+            data, model="IPC-HDW3849HP-AS-PV", channel=1
+        ).supports_infrared_light()
+        is True
+    )
+
+    data_ten_only = _row({}, 0, "WhiteLight", channel=1, profile=0)
+    _row(data_ten_only, 0, "InfraredLight", channel=10, profile=0)
+    assert (
+        _coordinator(
+            data_ten_only, model="IPC-HDW3849HP-AS-PV", channel=1
+        ).supports_infrared_light()
+        is False
+    )
+
+
+def test_lighting_disabled_or_vth_without_video_overrides_declared_infrared():
+    data = _row({}, 0, "InfraredLight", banks=("MiddleLight",))
+    no_lighting = _coordinator(data, model="DH-IPC-HDW3549H-AS-PV")
+    no_lighting._supports_lighting = False
+    assert no_lighting.supports_infrared_light() is False
+
+    vth = _coordinator(data, model="VTH5221D")
+    vth.is_indoor_monitor_without_video = lambda: True
+    assert vth.supports_infrared_light() is False
