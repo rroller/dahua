@@ -367,8 +367,13 @@ def _subscribed_as(stream) -> list:
         return ["All"]
     wire = getattr(stream, "_wire_codes", None)
     if callable(wire):
-        return wire()
-    return sorted(getattr(stream, "_events", ()) or ())
+        codes = wire()
+    else:
+        codes = sorted(getattr(stream, "_events", ()) or ())
+    # stream_events sends codes=[All] for any list holding All, so a user who
+    # selected it alongside other codes was asked for [All] and nothing else
+    # (the review of #1300).
+    return ["All"] if "All" in codes else codes
 
 
 def _minutes_since(moment) -> int | str:
