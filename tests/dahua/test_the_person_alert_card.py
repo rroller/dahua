@@ -54,6 +54,12 @@ card._place = () => {};
 
 const settle = () => new Promise((done) => setTimeout(done, 0));
 const answer = async (url) => { asked.shift().resolve({ url }); await settle(); };
+// Out of turn: the request at `at` among those still waiting.
+const answerAt = async (at, url) => { asked.splice(at, 1)[0].resolve({ url }); await settle(); };
+const refuseAt = async (at) => {
+  asked.splice(at, 1)[0].reject(new Error("refused"));
+  await settle();
+};
 const look = () => ({
   shown: card._el.img.src,
   described: card._el.img.alt,
@@ -204,3 +210,65 @@ def test_a_picture_that_will_not_load_is_reported_and_hidden():
         f"The snapshot from {seen['times']['second']} isn't available."
         " It may have been deleted."
     )
+
+
+# Picked, left and picked again while the first request is still out. The file
+# name is the same, so only the request can tell them apart (the second review
+# of #1284).
+
+
+def test_a_late_failure_of_an_earlier_request_for_it_does_not_hide_it():
+    """rroller's case: A, B, A, and the first A's picture fails last."""
+    seen = _run(f"""
+        card._show({json.dumps(SECOND)});
+        await answer("/second");
+        const earlier = images.at(-1);
+        card._show({json.dumps(THIRD)});
+        card._show({json.dumps(SECOND)});
+        await answerAt(1, "/second");
+        images.at(-1).onload();
+        earlier.onerror();
+        seen.after = look();
+        seen.said = card._el.when.textContent;
+        """)
+
+    assert seen["after"]["shown"] == "/second"
+    assert seen["after"]["hidden"] is False
+    assert seen["said"] == f"Seen {seen['times']['second']}"
+
+
+def test_a_late_refusal_of_an_earlier_request_for_it_does_not_hide_it():
+    """The same, in the other window: Home Assistant refuses the first one
+    late, while the second has already arrived."""
+    seen = _run(f"""
+        card._show({json.dumps(SECOND)});
+        card._show({json.dumps(THIRD)});
+        card._show({json.dumps(SECOND)});
+        await answerAt(2, "/second");
+        images.at(-1).onload();
+        await refuseAt(0);
+        seen.after = look();
+        seen.said = card._el.when.textContent;
+        """)
+
+    assert seen["after"]["shown"] == "/second"
+    assert seen["after"]["hidden"] is False
+    assert seen["said"] == f"Seen {seen['times']['second']}"
+
+
+def test_the_one_picked_in_between_does_not_arrive_late_either():
+    """The neighbour: A, B, A, and B's answer comes after A is on screen."""
+    seen = _run(f"""
+        card._show({json.dumps(SECOND)});
+        card._show({json.dumps(THIRD)});
+        card._show({json.dumps(SECOND)});
+        await answerAt(2, "/second");
+        images.at(-1).onload();
+        await answerAt(1, "/third");
+        seen.waiting = images.length;
+        seen.after = look();
+        """)
+
+    assert seen["after"]["shown"] == "/second"
+    # Nothing was even fetched for it: the first picture and the last A.
+    assert seen["waiting"] == 2

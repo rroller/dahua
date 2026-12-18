@@ -393,6 +393,10 @@ class PersonAlertCard extends HTMLElement {
   }
 
   async _show(file) {
+    // Each request has its own number. The file alone cannot tell two requests
+    // for one snapshot apart: picked, left and picked again, the first one's
+    // late failure hid the second one's picture (the review of #1284).
+    const request = (this._request = (this._request || 0) + 1);
     this._file = file;
     this._mark();
     this._el.when.textContent = "Loading…";
@@ -405,14 +409,14 @@ class PersonAlertCard extends HTMLElement {
     } catch (err) {
       console.warn("person-alert-card: snapshot failed", err);
     }
-    if (this._file !== file) return; // another one was picked meanwhile
+    if (request !== this._request) return; // another one was picked meanwhile
     if (!url) return this._gone(file);
     // Loaded off the page, so the picture on it, its description and the
     // time the full screen view gives it change together. Until then the last
     // one stays, still described as itself (the review of #1284).
     const next = new Image();
     next.onload = () => {
-      if (this._file !== file) return;
+      if (request !== this._request) return;
       const { img, picture } = this._el;
       img.src = url;
       img.alt = `${this._config.name}, ${this._time(file)}`;
@@ -421,7 +425,7 @@ class PersonAlertCard extends HTMLElement {
       this._say(`Seen ${this._time(file)}`);
       if (this._el.dialog.open) this._fill();
     };
-    next.onerror = () => this._file === file && this._gone(file);
+    next.onerror = () => request === this._request && this._gone(file);
     next.src = url;
   }
 
