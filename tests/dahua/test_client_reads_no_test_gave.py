@@ -374,7 +374,7 @@ def test_an_alarm_input_whose_index_is_not_a_number_is_skipped():
     ]
 
 
-@pytest.mark.parametrize("data", [None, {}, "list", {"Index": 1}])
+@pytest.mark.parametrize("data", [None, 7, {}, "list", {"Index": 1}])
 def test_presets_that_are_not_a_list_have_no_ids(data):
     assert DahuaClient.parse_ptz_preset_ids(data) == []
 
