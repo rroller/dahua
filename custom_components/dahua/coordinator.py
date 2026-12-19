@@ -1055,13 +1055,21 @@ DOORBELL_STATE_EVENTS = {8: "DoorUnlocked", 9: "DoorUnlockFailed"}
 # that had already raised the sensor from States 1 and 2. Nothing was missed and
 # the reporter was asked for it anyway.
 #
-# #1305 is an AD110 on 1.000.00AC006.0.R (build 2020-09-22) sending 15 each time
-# the integration reconnects to it, with nobody at the button. 15 is in no list
-# documented above; that one report is the whole of what is known about it.
-#
 # Deliberately not merged into DOORBELL_STATE_EVENTS: these raise no event of
 # their own. They are only reasons not to complain.
-DOORBELL_KNOWN_QUIET_STATES = frozenset({4, 5, 6, 7, 11, 15})
+DOORBELL_KNOWN_QUIET_STATES = frozenset({4, 5, 6, 7, 11})
+
+# Call states known not to be a ring on ONE model, keyed by the raw code that
+# carried them and the model that sent them. The values vary by model, which is
+# why these are not in the shared set above: there they would also silence the
+# warning for every other model sending the same number, and the warning is the
+# only way a doorbell that rings with it would ever be noticed.
+#
+# #1305: an AD110 on 1.000.00AC006.0.R (build 2020-09-22) sends BackKeyLight
+# State 15 each time the integration reconnects to it, with nobody at the
+# button. That report is the whole of what is known about 15, so it is quiet
+# for that code on that model and nowhere else.
+DOORBELL_MODEL_QUIET_STATES = {("BackKeyLight", "AD110"): frozenset({15})}
 
 
 def event_payload(event: dict) -> dict:
@@ -5046,7 +5054,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                             self._dahua_event_timestamp[event_key] = int(time.time())
                         else:
                             self._dahua_event_timestamp[event_key] = 0
-                            self._note_unknown_doorbell_state(numeric_state, state)
+                            self._note_unknown_doorbell_state(
+                                numeric_state, state, raw_code, event
+                            )
             else:
                 continue
 
@@ -5274,7 +5284,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
 
         return [code]
 
-    def _note_unknown_doorbell_state(self, numeric_state, raw_state) -> None:
+    def _note_unknown_doorbell_state(
+        self, numeric_state, raw_state, raw_code=None, event=None
+    ) -> None:
         """Say so, once, when a doorbell reports a call state we do not know.
 
         Only 1 and 2 count as ringing, and the comment beside that set has
@@ -5302,6 +5314,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             # documented states that are not rings, which there is nothing to
             # report about.
             return
+        if self._doorbell_state_is_quiet_for_this_model(numeric_state, raw_code, event):
+            return
         # getattr, like the other per-coordinator state: plenty of tests build a
         # coordinator with object.__new__ and set only what they are about, and
         # a diagnostic must never be the thing that breaks one.
@@ -5315,13 +5329,39 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             "%s reported doorbell call state %r, which this integration does "
             "not recognise, so no button press was raised. Known states are "
             "1 and 2 for ringing, 8 and 9 for unlock, 0 for idle, and "
-            "4, 5, 6, 7, 11 and 15 for call handling that is not a ring. If the "
+            "4, 5, 6, 7 and 11 for call handling that is not a ring. If the "
             "doorbell was ringing when this appeared, please report this state "
             "number at %s so it can be added",
             self.get_device_name(),
             raw_state,
             ISSUE_URL,
         )
+
+    def _doorbell_state_is_quiet_for_this_model(
+        self, numeric_state, raw_code, event
+    ) -> bool:
+        """Whether this model is known to send this state, on this code, as
+        something other than a ring (DOORBELL_MODEL_QUIET_STATES).
+
+        The model is taken from both places it can be read: what the device
+        reported at setup, and the `deviceType` the doorbell listener puts on
+        each event it receives. #1305's event carried `deviceType: AD110`; what
+        that device answered at setup was not in the report, so either is
+        enough. Compared whole, not as a prefix, so a model nobody has measured
+        still warns.
+        """
+        if raw_code is None:
+            return False
+        models = {getattr(self, "model", None)}
+        if isinstance(event, dict):
+            models.add(event.get("deviceType"))
+        for model in models:
+            if not isinstance(model, str):
+                continue
+            quiet = DOORBELL_MODEL_QUIET_STATES.get((raw_code, model.strip().upper()))
+            if quiet and numeric_state in quiet:
+                return True
+        return False
 
     def event_is_momentary(self, event_name: str) -> bool:
         """Whether this event has ever arrived as a Pulse on this device.
