@@ -676,7 +676,16 @@ class DahuaRpc2Client:
             verify_result=False,
         )
         object_id = instance.get("result")
-        if not isinstance(object_id, int):
+        # The same test as every other instance in this client. `result: false`
+        # is how a device refuses the instance, and False is an int in Python,
+        # so a bare isinstance took the refusal for object 0 and went on to ask
+        # getCapsEx and destroy -- with no object at all, since `request` drops
+        # a falsy one.
+        if (
+            isinstance(object_id, bool)
+            or not isinstance(object_id, int)
+            or object_id <= 0
+        ):
             return None
         try:
             response = await self.request(
