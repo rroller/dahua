@@ -45,11 +45,31 @@ from custom_components.dahua.select import (
     DahuaDayNightModeSelect,
     DahuaEncodeAudioSourceSelect,
     DahuaInfraredModeSelect,
+    DahuaDoorbellChimeSelect,
     DahuaDoorbellLightSelect,
+    DahuaExposureAntiFlickerSelect,
+    DahuaExposureModeSelect,
+    DahuaImageRotationSelect,
+    DahuaLightingSchemeSelect,
+    DahuaProfileManagementSelect,
+    DahuaSmartMotionSensitivitySelect,
+    DahuaVideoColorStyleSelect,
+    DahuaVthCameraLinkSelect,
+    DahuaVtoRingToneSelect,
+    DahuaWideDynamicRangeSelect,
 )
 from custom_components.dahua.switch import (
     DahuaAlarmOutputSwitch,
+    DahuaAudioNoiseFilterSwitch,
+    DahuaChannelTitleOverlaySwitch,
+    DahuaCloudConnectionSwitch,
+    DahuaCustomTitleOverlaySwitch,
     DahuaEncodeAudioSwitch,
+    DahuaIntelliTourSwitch,
+    DahuaIVSRuleSwitch,
+    DahuaMirrorSwitch,
+    DahuaMonitorSilenceSwitch,
+    DahuaTimestampOverlaySwitch,
     DahuaDisarmingEventNotificationsLinkageBinarySwitch,
     DahuaDisarmingLinkageBinarySwitch,
     DahuaMotionDetectionBinarySwitch,
@@ -145,6 +165,11 @@ class _Coordinator:
     def get_device_name(self):
         return "Front Street"
 
+    # The row the noise filter's capability probe settled on, read through the
+    # real coordinator's method for the same reason as channel_option above.
+    audio_control_owner = DahuaDataUpdateCoordinator.audio_control_owner
+    _audio_control_owners = {"noise_filter": 2}
+
 
 class _Entry:
     title = "Front Street"
@@ -187,10 +212,17 @@ def _audio_key(coordinator, format_type, format_index, field="AudioEnable"):
     )
 
 
-def _bare(cls, coordinator):
-    """A class whose id comes from the base entity and takes no constructor."""
+def _bare(cls, coordinator, **attributes):
+    """A class whose id comes from the base entity and takes no constructor.
+
+    Or whose constructor reads state this file has no reason to fake (a door
+    station's name, a camera's list of lighting schemes): `attributes` are the
+    ones its id is made from, set as the constructor sets them.
+    """
     entity = object.__new__(cls)
     entity._coordinator = coordinator
+    for name, value in attributes.items():
+        setattr(entity, name, value)
     return entity
 
 
@@ -232,6 +264,23 @@ GOLDEN_SUFFIXES = [
     ),
     ("_siren", lambda c: _bare(DahuaSirenBinarySwitch, c)),
     ("_privacy_mode", lambda c: _bare(DahuaPrivacyModeBinarySwitch, c)),
+    ("_mirror", lambda c: _bare(DahuaMirrorSwitch, c)),
+    ("_timestamp_overlay", lambda c: _bare(DahuaTimestampOverlaySwitch, c)),
+    ("_channel_title_overlay", lambda c: _bare(DahuaChannelTitleOverlaySwitch, c)),
+    ("_custom_title_overlay", lambda c: _bare(DahuaCustomTitleOverlaySwitch, c)),
+    ("_vth_silence", lambda c: _bare(DahuaMonitorSilenceSwitch, c)),
+    ("_intelli_tour", lambda c: _bare(DahuaIntelliTourSwitch, c)),
+    ("_cloud_connection", lambda c: _bare(DahuaCloudConnectionSwitch, c)),
+    # The owner is the audio row the probe found, not the channel.
+    ("_noise_filter_2", lambda c: DahuaAudioNoiseFilterSwitch(c, _Entry())),
+    # The rule's own channel and Dahua Id, so a renamed or reordered rule
+    # keeps its entity.
+    (
+        "_ivs_rule_4_7",
+        lambda c: DahuaIVSRuleSwitch(
+            c, _Entry(), {"channel": 4, "id": 7, "name": "Gate line"}
+        ),
+    ),
     # One per audio field the channel reports under Encode. A channel can hold
     # MainFormat[0..3] and ExtraFormat[0..2] at once, so these are the entities
     # that collide with each other when an id is not read.
@@ -304,6 +353,28 @@ GOLDEN_SUFFIXES = [
             1,
             _audio_key(c, "ExtraFormat", 1, "Audio.AudioSource"),
         ),
+    ),
+    (
+        "_smart_motion_sensitivity",
+        lambda c: DahuaSmartMotionSensitivitySelect(c, _Entry()),
+    ),
+    ("_image_rotation", lambda c: DahuaImageRotationSelect(c, _Entry())),
+    ("_image_wide_dynamic_range", lambda c: DahuaWideDynamicRangeSelect(c, _Entry())),
+    ("_image_exposure_mode", lambda c: DahuaExposureModeSelect(c, _Entry())),
+    ("_video_color_style", lambda c: DahuaVideoColorStyleSelect(c, _Entry())),
+    ("_profile_management", lambda c: DahuaProfileManagementSelect(c, _Entry())),
+    ("_exposure_anti_flicker", lambda c: DahuaExposureAntiFlickerSelect(c, _Entry())),
+    ("_doorbell_chime", lambda c: _bare(DahuaDoorbellChimeSelect, c)),
+    ("_lighting_scheme", lambda c: _bare(DahuaLightingSchemeSelect, c)),
+    # One per door station an indoor monitor knows, keyed on its slot name in
+    # lower case.
+    (
+        "_vto_ring_tone_vto001",
+        lambda c: _bare(DahuaVtoRingToneSelect, c, _vto="VTO001"),
+    ),
+    (
+        "_camera_link_vto001",
+        lambda c: _bare(DahuaVthCameraLinkSelect, c, _vto="VTO001"),
     ),
     # update.py
     ("_firmware_update", lambda c: _bare(DahuaFirmwareUpdateEntity, c)),
@@ -378,6 +449,15 @@ def test_the_whole_set_for_one_nvr_channel_spelled_out():
         "4L03CB4PAZC9E8F_2_smart_motion_detection",
         "4L03CB4PAZC9E8F_2_siren",
         "4L03CB4PAZC9E8F_2_privacy_mode",
+        "4L03CB4PAZC9E8F_2_mirror",
+        "4L03CB4PAZC9E8F_2_timestamp_overlay",
+        "4L03CB4PAZC9E8F_2_channel_title_overlay",
+        "4L03CB4PAZC9E8F_2_custom_title_overlay",
+        "4L03CB4PAZC9E8F_2_vth_silence",
+        "4L03CB4PAZC9E8F_2_intelli_tour",
+        "4L03CB4PAZC9E8F_2_cloud_connection",
+        "4L03CB4PAZC9E8F_2_noise_filter_2",
+        "4L03CB4PAZC9E8F_2_ivs_rule_4_7",
         "4L03CB4PAZC9E8F_2_audio_mainformat_0",
         "4L03CB4PAZC9E8F_2_audio_extraformat_0",
         "4L03CB4PAZC9E8F_2_audio_extraformat_1",
@@ -397,6 +477,17 @@ def test_the_whole_set_for_one_nvr_channel_spelled_out():
         "4L03CB4PAZC9E8F_2_audio_source_mainformat_0",
         "4L03CB4PAZC9E8F_2_audio_source_extraformat_0",
         "4L03CB4PAZC9E8F_2_audio_source_extraformat_1",
+        "4L03CB4PAZC9E8F_2_smart_motion_sensitivity",
+        "4L03CB4PAZC9E8F_2_image_rotation",
+        "4L03CB4PAZC9E8F_2_image_wide_dynamic_range",
+        "4L03CB4PAZC9E8F_2_image_exposure_mode",
+        "4L03CB4PAZC9E8F_2_video_color_style",
+        "4L03CB4PAZC9E8F_2_profile_management",
+        "4L03CB4PAZC9E8F_2_exposure_anti_flicker",
+        "4L03CB4PAZC9E8F_2_doorbell_chime",
+        "4L03CB4PAZC9E8F_2_lighting_scheme",
+        "4L03CB4PAZC9E8F_2_vto_ring_tone_vto001",
+        "4L03CB4PAZC9E8F_2_camera_link_vto001",
         "4L03CB4PAZC9E8F_2_firmware_update",
     }
 
