@@ -310,7 +310,15 @@ async def test_a_reconcile_that_works_says_nothing(caplog):
         await c._async_update_data()
 
     assert "async_reconcile_lighting_scheme_restore_modes" in c.client.names()
-    assert not [r for r in caplog.records if "reconcile" in r.getMessage()]
+    # Only the integration's own lines. asyncio's slow-callback warning names
+    # the running task, which is this test, so under load it carried the word
+    # "reconcile" from the test's own name and failed it.
+    assert not [
+        r
+        for r in caplog.records
+        if r.name.startswith("custom_components.dahua")
+        and "reconcile" in r.getMessage()
+    ]
 
 
 # --- the day/night profile read ----------------------------------------------

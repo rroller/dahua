@@ -569,7 +569,13 @@ async def test_a_restarted_poll_says_it_is_paused(monkeypatch, caplog):
     with caplog.at_level("INFO"):
         await run.go()
 
-    assert [r.getMessage() for r in caplog.records if "paused" in r.getMessage()]
+    # The integration's own lines only: asyncio's slow-callback warning names
+    # the running task, this test, whose name has "paused" in it.
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name.startswith("custom_components.dahua") and "paused" in r.getMessage()
+    ]
 
 
 async def test_a_restarted_poll_starts_once_its_own_account_is_let_in(monkeypatch):
@@ -601,7 +607,12 @@ async def test_a_poll_restarted_after_its_account_recovered_is_not_paused(
 
     assert run.camera.asked == 3
     assert run.sleeps == [2, 2]
-    assert not [r for r in caplog.records if "paused" in r.getMessage()]
+    # As above: this test's own name has "paused" in it.
+    assert not [
+        r
+        for r in caplog.records
+        if r.name.startswith("custom_components.dahua") and "paused" in r.getMessage()
+    ]
 
 
 async def test_a_poll_restarted_while_the_budget_is_spent_sends_nothing(monkeypatch):
