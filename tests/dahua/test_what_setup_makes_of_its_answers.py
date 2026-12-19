@@ -4,8 +4,9 @@ Built on the coordinator from test_what_setup_probes, which answers every
 question emptily, so each test changes only the answer it is about.
 
 * A recorder that names itself by number. Lorex NVRs answer `deviceType=31`
-  and carry the model in `updateSerial`; a firmware that says `IP Camera` does
-  the same. The model is what every model-string capability is gated on.
+  and carry the model in `updateSerial` (the comment above the code). Setup
+  treats a `deviceType` of `IP Camera` the same way. The model is what every
+  model-string capability is gated on.
 * The SDT4E425, whose CGI position read answers 400: setup must not ask it.
 * The RemoteDevice read: an ONVIF channel is said once, plainly, and a refused
   read is an answer, not a failed setup.
