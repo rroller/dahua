@@ -13,6 +13,8 @@ failing to be raised, or unload going on past a channel that fails to stop.
 
 import asyncio
 import logging
+from contextlib import ExitStack
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -96,13 +98,23 @@ def _setup(
 
 
 async def _set_up(hass, entry, held):
-    for p in held:
-        p.start()
-    try:
+    with ExitStack() as patches:
+        for patcher in held:
+            patches.enter_context(patcher)
         return await dahua_module.async_setup_entry(hass, entry)
-    finally:
-        for p in reversed(held):
-            p.stop()
+
+
+async def test_setup_restores_earlier_mocks_when_a_later_patch_fails():
+    target = SimpleNamespace(value="original")
+    held = [
+        patch.object(target, "value", "mocked"),
+        patch.object(target, "missing"),
+    ]
+
+    with pytest.raises(AttributeError, match="missing"):
+        await _set_up(None, None, held)
+
+    assert target.value == "original"
 
 
 def _recording_stops():
