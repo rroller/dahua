@@ -314,6 +314,46 @@ def test_the_ad110s_other_unknown_states_still_warn(state, caplog):
     assert "state %d," % state in said[0].getMessage()
 
 
+ODD_DEVICE_TYPES = [["AD110"], {"type": "AD110"}, 110, b"AD110"]
+
+
+@pytest.mark.parametrize("device_type", ODD_DEVICE_TYPES)
+def test_a_device_type_that_is_not_text_still_warns(device_type, caplog):
+    """rroller's second review of #1306: vto.py copies whatever the type answer
+    held into `deviceType`, so a list or dict arrives there. It names no model:
+    the handler must finish and the unknown state must still be reported."""
+    c, press = _doorbell(None)
+
+    c.on_receive_vto_event(_over_dhip("BackKeyLight", 15, device_type))
+
+    said = _complaints(caplog)
+    assert len(said) == 1
+    assert "state 15," in said[0].getMessage()
+    assert c._dahua_event_timestamp[press] == 0
+
+
+@pytest.mark.parametrize("device_type", ODD_DEVICE_TYPES)
+def test_an_ad110_with_an_odd_device_type_is_still_known_from_setup(
+    device_type, caplog
+):
+    """The odd value is passed over, not taken as a reason to give up: the
+    model read at setup still decides."""
+    c, _ = _doorbell("AD110")
+
+    c.on_receive_vto_event(_over_dhip("BackKeyLight", 15, device_type))
+
+    assert _complaints(caplog) == []
+
+
+@pytest.mark.parametrize("model", [["AD110"], {"type": "AD110"}, 110])
+def test_a_setup_model_that_is_not_text_leaves_the_event_to_decide(model, caplog):
+    c, _ = _doorbell(model)
+
+    c.on_receive_vto_event(_over_dhip("BackKeyLight", 15, "AD110"))
+
+    assert _complaints(caplog) == []
+
+
 def test_15_is_not_known_for_every_model():
     """The shape of the fix: 15 lives in the AD110's row, never in the shared
     set, and is neither a ring nor an unlock."""

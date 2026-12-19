@@ -5352,9 +5352,13 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         """
         if raw_code is None:
             return False
-        models = {getattr(self, "model", None)}
-        if isinstance(event, dict):
-            models.add(event.get("deviceType"))
+        # A tuple, not a set: `deviceType` is whatever the doorbell's type
+        # answer held, and a list or dict there is unhashable. Anything that
+        # is not text names no model and is passed over (review of #1306).
+        models = (
+            getattr(self, "model", None),
+            event.get("deviceType") if isinstance(event, dict) else None,
+        )
         for model in models:
             if not isinstance(model, str):
                 continue
