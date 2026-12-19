@@ -136,6 +136,7 @@ from .coordinator import (  # noqa: F401  pylint: disable=unused-import
     CAPABILITY_REFUSED,
     DAY_NIGHT_NAMES,
     DOORBELL_KNOWN_QUIET_STATES,
+    DOORBELL_MODEL_QUIET_STATES,
     DOORBELL_RINGING_STATES,
     CALL_BUTTON_BY_INDEX,
     CALL_BUTTON_EVENTS,
