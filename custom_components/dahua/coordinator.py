@@ -1059,6 +1059,18 @@ DOORBELL_STATE_EVENTS = {8: "DoorUnlocked", 9: "DoorUnlockFailed"}
 # their own. They are only reasons not to complain.
 DOORBELL_KNOWN_QUIET_STATES = frozenset({4, 5, 6, 7, 11})
 
+# Call states known not to be a ring on ONE model, keyed by the raw code that
+# carried them and the model that sent them. The values vary by model, which is
+# why these are not in the shared set above: there they would also silence the
+# warning for every other model sending the same number, and the warning is the
+# only way a doorbell that rings with it would ever be noticed.
+#
+# #1305: an AD110 on 1.000.00AC006.0.R (build 2020-09-22) sends BackKeyLight
+# State 15 each time the integration reconnects to it, with nobody at the
+# button. That report is the whole of what is known about 15, so it is quiet
+# for that code on that model and nowhere else.
+DOORBELL_MODEL_QUIET_STATES = {("BackKeyLight", "AD110"): frozenset({15})}
+
 
 def event_payload(event: dict) -> dict:
     """An event's payload object, whichever transport delivered it.
@@ -5042,7 +5054,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                             self._dahua_event_timestamp[event_key] = int(time.time())
                         else:
                             self._dahua_event_timestamp[event_key] = 0
-                            self._note_unknown_doorbell_state(numeric_state, state)
+                            self._note_unknown_doorbell_state(
+                                numeric_state, state, raw_code, event
+                            )
             else:
                 continue
 
@@ -5270,7 +5284,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
 
         return [code]
 
-    def _note_unknown_doorbell_state(self, numeric_state, raw_state) -> None:
+    def _note_unknown_doorbell_state(
+        self, numeric_state, raw_state, raw_code=None, event=None
+    ) -> None:
         """Say so, once, when a doorbell reports a call state we do not know.
 
         Only 1 and 2 count as ringing, and the comment beside that set has
@@ -5298,6 +5314,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             # documented states that are not rings, which there is nothing to
             # report about.
             return
+        if self._doorbell_state_is_quiet_for_this_model(numeric_state, raw_code, event):
+            return
         # getattr, like the other per-coordinator state: plenty of tests build a
         # coordinator with object.__new__ and set only what they are about, and
         # a diagnostic must never be the thing that breaks one.
@@ -5318,6 +5336,36 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             raw_state,
             ISSUE_URL,
         )
+
+    def _doorbell_state_is_quiet_for_this_model(
+        self, numeric_state, raw_code, event
+    ) -> bool:
+        """Whether this model is known to send this state, on this code, as
+        something other than a ring (DOORBELL_MODEL_QUIET_STATES).
+
+        The model is taken from both places it can be read: what the device
+        reported at setup, and the `deviceType` the doorbell listener puts on
+        each event it receives. #1305's event carried `deviceType: AD110`; what
+        that device answered at setup was not in the report, so either is
+        enough. Compared whole, not as a prefix, so a model nobody has measured
+        still warns.
+        """
+        if raw_code is None:
+            return False
+        # A tuple, not a set: `deviceType` is whatever the doorbell's type
+        # answer held, and a list or dict there is unhashable. Anything that
+        # is not text names no model and is passed over (review of #1306).
+        models = (
+            getattr(self, "model", None),
+            event.get("deviceType") if isinstance(event, dict) else None,
+        )
+        for model in models:
+            if not isinstance(model, str):
+                continue
+            quiet = DOORBELL_MODEL_QUIET_STATES.get((raw_code, model.strip().upper()))
+            if quiet and numeric_state in quiet:
+                return True
+        return False
 
     def event_is_momentary(self, event_name: str) -> bool:
         """Whether this event has ever arrived as a Pulse on this device.

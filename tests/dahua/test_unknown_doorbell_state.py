@@ -23,6 +23,7 @@ import pytest
 from custom_components.dahua import (
     DOORBELL_RINGING_STATES,
     DOORBELL_KNOWN_QUIET_STATES,
+    DOORBELL_MODEL_QUIET_STATES,
     DOORBELL_STATE_EVENTS,
     DahuaDataUpdateCoordinator,
 )
@@ -190,3 +191,173 @@ def test_the_message_still_lists_what_is_known(caplog):
     message = _complaints(caplog)[0].getMessage()
     for state in sorted(DOORBELL_KNOWN_QUIET_STATES):
         assert str(state) in message, "the message does not mention %d" % state
+
+
+# --- #1305: 15 on reconnect, on the AD110 only ---------------------------------
+#
+# An AD110 on 1.000.00AC006.0.R sends BackKeyLight State 15 each time the
+# integration reconnects to it, with nobody at the button, and the warning asked
+# its owner to report it. They did, and said it was not a ring.
+#
+# That is what one model does. Another model sending 15 is still a number nobody
+# has identified, and the warning is the only way a doorbell that rings with it
+# would be noticed, so these go through the event handler the way an event
+# really arrives, and other models, codes and numbers must still warn.
+
+
+def _doorbell(model):
+    c = object.__new__(DahuaDataUpdateCoordinator)
+    c.model = model
+    c._channel = 0
+    c._address = "10.0.0.5"
+    c._dahua_event_listeners = {}
+    c._dahua_event_timestamp = {}
+    c._unknown_doorbell_states = set()
+    c.hass = SimpleNamespace(
+        bus=SimpleNamespace(fire=lambda *a, **k: None),
+        async_create_task=lambda coro: coro.close(),
+    )
+    c.get_device_name = lambda: "Doorbell New"
+    c._handle_anpr_plate = lambda event: None
+    c.get_ivs_rules = lambda: []
+    press = c.get_event_key("DoorbellPressed")
+    c.add_dahua_event_listener("DoorbellPressed", lambda: None)
+    return c, press
+
+
+def _over_dhip(code, state, device_type=None):
+    """As the doorbell listener hands it over: vto.py copies `deviceType` onto
+    every message, which is how #1305's event carried `deviceType: AD110`."""
+    event = {"Code": code, "Action": "Pulse", "Index": -1, "Data": {"State": state}}
+    if device_type is not None:
+        event["deviceType"] = device_type
+    return event
+
+
+def test_the_ad110_reconnect_from_1305_is_quiet(caplog):
+    """The reported event, as it arrived."""
+    c, press = _doorbell("AD110")
+
+    c.on_receive_vto_event(_over_dhip("BackKeyLight", 15, "AD110"))
+
+    assert _complaints(caplog) == []
+    assert c._dahua_event_timestamp[press] == 0, "15 must not ring"
+
+
+def test_the_ad110_is_known_from_the_event_alone(caplog):
+    """The report shows the event's deviceType, not what the device answered at
+    setup, so the event naming the model is enough."""
+    c, _ = _doorbell(None)
+
+    c.on_receive_vto_event(_over_dhip("BackKeyLight", 15, "AD110"))
+
+    assert _complaints(caplog) == []
+
+
+def test_the_ad110_is_known_from_setup_alone(caplog):
+    """The CGI stream carries no deviceType, so the model read at setup is
+    enough on that path."""
+    c, press = _doorbell("AD110")
+
+    c._dispatch_event(
+        {"Code": "BackKeyLight", "action": "Pulse", "data": {"State": 15}}, "Pulse"
+    )
+
+    assert _complaints(caplog) == []
+    assert c._dahua_event_timestamp[press] == 0
+
+
+@pytest.mark.parametrize("model", ["VTO2311R-WP", "VTO2000A", "AD410", "AD110X"])
+def test_another_model_sending_15_still_warns(model, caplog):
+    """rroller's case on #1306: a VTO2311R-WP sending the same value must
+    still be told about. AD410 and AD110X because the match is the whole name,
+    not a prefix."""
+    c, press = _doorbell(model)
+
+    c.on_receive_vto_event(_over_dhip("BackKeyLight", 15, model))
+
+    said = _complaints(caplog)
+    assert len(said) == 1
+    assert "state 15," in said[0].getMessage()
+    assert c._dahua_event_timestamp[press] == 0
+
+
+def test_another_model_on_the_cgi_stream_still_warns(caplog):
+    c, _ = _doorbell("VTO2311R-WP")
+
+    c._dispatch_event(
+        {"Code": "BackKeyLight", "action": "Pulse", "data": {"State": 15}}, "Pulse"
+    )
+
+    assert len(_complaints(caplog)) == 1
+
+
+def test_15_on_another_call_code_still_warns_on_the_ad110(caplog):
+    """The report is BackKeyLight. PhoneCallDetect is a different code that
+    is also judged on its State, and nothing says 15 means the same there."""
+    c, _ = _doorbell("AD110")
+
+    c.on_receive_vto_event(_over_dhip("PhoneCallDetect", 15, "AD110"))
+
+    assert len(_complaints(caplog)) == 1
+
+
+@pytest.mark.parametrize("state", [13, 14, 16])
+def test_the_ad110s_other_unknown_states_still_warn(state, caplog):
+    """Only the number that was reported goes quiet, not a range around it."""
+    c, _ = _doorbell("AD110")
+
+    c.on_receive_vto_event(_over_dhip("BackKeyLight", state, "AD110"))
+
+    said = _complaints(caplog)
+    assert len(said) == 1
+    assert "state %d," % state in said[0].getMessage()
+
+
+ODD_DEVICE_TYPES = [["AD110"], {"type": "AD110"}, 110, b"AD110"]
+
+
+@pytest.mark.parametrize("device_type", ODD_DEVICE_TYPES)
+def test_a_device_type_that_is_not_text_still_warns(device_type, caplog):
+    """rroller's second review of #1306: vto.py copies whatever the type answer
+    held into `deviceType`, so a list or dict arrives there. It names no model:
+    the handler must finish and the unknown state must still be reported."""
+    c, press = _doorbell(None)
+
+    c.on_receive_vto_event(_over_dhip("BackKeyLight", 15, device_type))
+
+    said = _complaints(caplog)
+    assert len(said) == 1
+    assert "state 15," in said[0].getMessage()
+    assert c._dahua_event_timestamp[press] == 0
+
+
+@pytest.mark.parametrize("device_type", ODD_DEVICE_TYPES)
+def test_an_ad110_with_an_odd_device_type_is_still_known_from_setup(
+    device_type, caplog
+):
+    """The odd value is passed over, not taken as a reason to give up: the
+    model read at setup still decides."""
+    c, _ = _doorbell("AD110")
+
+    c.on_receive_vto_event(_over_dhip("BackKeyLight", 15, device_type))
+
+    assert _complaints(caplog) == []
+
+
+@pytest.mark.parametrize("model", [["AD110"], {"type": "AD110"}, 110])
+def test_a_setup_model_that_is_not_text_leaves_the_event_to_decide(model, caplog):
+    c, _ = _doorbell(model)
+
+    c.on_receive_vto_event(_over_dhip("BackKeyLight", 15, "AD110"))
+
+    assert _complaints(caplog) == []
+
+
+def test_15_is_not_known_for_every_model():
+    """The shape of the fix: 15 lives in the AD110's row, never in the shared
+    set, and is neither a ring nor an unlock."""
+    assert 15 not in DOORBELL_KNOWN_QUIET_STATES
+    assert DOORBELL_MODEL_QUIET_STATES == {("BackKeyLight", "AD110"): {15}}
+    assert 15 not in DOORBELL_RINGING_STATES
+    assert 15 not in DOORBELL_STATE_EVENTS
