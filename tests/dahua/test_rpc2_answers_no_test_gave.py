@@ -296,8 +296,8 @@ class _FailingSession:
 
 
 async def test_an_error_that_is_not_a_closed_connection_is_not_asked_again():
-    """Only a pooled connection the device closed is retried (#1001). Anything
-    else may have reached the device, and is raised after one POST."""
+    """Only a pooled connection the device closed is retried (#1001).
+    Anything else is raised after one POST."""
     session = _FailingSession(aiohttp.ClientPayloadError("truncated"))
     client = DahuaRpc2Client("u", "p", "cam", 80, 554, session)
 

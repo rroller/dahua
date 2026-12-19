@@ -231,6 +231,7 @@ def _scheduled(time_section):
     "time_section",
     [
         "1 06:00:00-18:00:00",  # a string, not rows
+        "",  # an empty string, which a row-by-row check alone would not catch
         None,
         [["1 06:00:00-18:00:00"], "0 00:00:00-00:00:00"],  # one row is a string
         [["1 06:00:00-18:00:00"], 7],
