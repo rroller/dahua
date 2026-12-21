@@ -147,6 +147,9 @@
             "channel_title_overlay": {
                 "default": "mdi:format-title"
             },
+            "channel_title_overlay_all": {
+                "default": "mdi:format-title"
+            },
             "custom_title_overlay": {
                 "default": "mdi:text-box-outline"
             },
