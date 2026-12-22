@@ -329,6 +329,7 @@ BACKED_UP_TABLES = (
     "PrivacyMasking",
     "RecordMode",
     "SmartMotionDetect",
+    "SyncLocalityConfig",
     # The cloud connection the cloud switch writes (#591). Its neighbours
     # in that table are not settings, which is what REDACTED_BACKUP_FIELDS
     # below is for.

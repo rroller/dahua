@@ -126,6 +126,9 @@
             "cloud_connection": {
                 "default": "mdi:cloud-outline"
             },
+            "h265_auto_switch": {
+                "default": "mdi:video-switch-outline"
+            },
             "intelli_tour": {
                 "default": "mdi:rotate-360"
             },

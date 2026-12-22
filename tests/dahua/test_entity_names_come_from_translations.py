@@ -127,6 +127,7 @@ WAS = {
     ("switch", "encode_audio_sub"): "Sub audio",
     ("switch", "encode_audio_sub_n"): "Sub {stream_index} audio",
     ("switch", "cloud_connection"): "Cloud Connection",
+    ("switch", "h265_auto_switch"): "H.265 Auto Switch",
     ("switch", "intelli_tour"): "AI Tour",
     ("switch", "disarming"): "Disarming",
     ("switch", "event_notifications"): "Event Notifications",

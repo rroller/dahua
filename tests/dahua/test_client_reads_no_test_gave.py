@@ -57,6 +57,7 @@ def _refused(status):
 CONFIG_READERS = [
     ("async_get_video_talk_phone_general", "VideoTalkPhoneGeneral"),
     ("async_get_cloud_connection", "VSP_PaaS"),
+    ("async_get_sync_locality", "SyncLocalityConfig"),
     ("async_get_external_doorbell", "ExternalDoorBell"),
     ("async_get_intelli_tour", "IntelliTour"),
 ]

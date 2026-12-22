@@ -75,6 +75,12 @@ GATED = [
         id="cloud-connection",
     ),
     pytest.param(
+        {"_supports_h265_auto_switch": True},
+        [SWITCH],
+        ("async_get_sync_locality", ()),
+        id="h265-auto-switch",
+    ),
+    pytest.param(
         {"_supports_intelli_tour": True},
         [SWITCH],
         ("async_get_intelli_tour", ()),
