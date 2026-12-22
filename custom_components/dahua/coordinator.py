@@ -361,7 +361,9 @@ def infrared_brightness_bank(data: dict, channel: int, profile) -> str:
     return None
 
 
-def infrared_v2_row(data: dict, channel: int, profile_mode):
+def infrared_v2_row(
+    data: dict, channel: int, profile_mode, *, banked_only: bool = False
+):
     """(profile, index, bank) for this channel's infrared emitter in Lighting_V2.
 
     None when the device serves no such row, which is the signal to use the v1
@@ -390,6 +392,12 @@ def infrared_v2_row(data: dict, channel: int, profile_mode):
     The live profile is tried first and then 0, the same fallback
     `infrared_profile` uses, because a device can serve nine profiles (channel 11
     reports 0 through 8) and the poll only holds the one it reads.
+
+    `banked_only` steps over a row that names infrared and has no brightness
+    bank. It is for a channel that declares a banked emitter somewhere: there
+    the bankless row is a stub for an emitter that is not fitted. A channel with
+    no banked declaration has nothing better, so its row is still answered, with
+    the first bank name.
     """
     for profile in dict.fromkeys([str(profile_mode), "0"]):
         profile_prefix = "table.Lighting_V2[{0}][{1}][".format(channel, profile)
@@ -403,11 +411,15 @@ def infrared_v2_row(data: dict, channel: int, profile_mode):
                     for candidate in LIGHT_BRIGHTNESS_BANKS
                     if base + candidate + "[0].Light" in data
                 ),
-                LIGHT_BRIGHTNESS_BANKS[0],
+                None,
             )
+            if bank is None:
+                if banked_only:
+                    continue
+                bank = LIGHT_BRIGHTNESS_BANKS[0]
             return (profile, index, bank)
         # Do not borrow profile 0's infrared row when the active profile is
-        # explicitly present in Lighting_V2 and declares no InfraredLight.
+        # explicitly present in Lighting_V2 and has no usable InfraredLight.
         if any(key.startswith(profile_prefix) for key in data):
             return None
     return None
@@ -1463,7 +1475,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # On the class as well as in __init__ because object.__new__ test doubles
     # set only the attributes they need.
     _profile_mode: str = "0"
-    _lighting_v2_has_profiles: bool = False
+    _lighting_v2_profiles: frozenset = frozenset()
     _lighting_v2_declared_infrared: bool | None = None
 
     # One per channel, built on first use. See `illuminator_lock`.
@@ -1735,7 +1747,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         self._max_streams = 3  # 1 main stream + 2 sub-streams by default
 
         self._supports_lighting_v2 = False
-        self._lighting_v2_has_profiles = False
+        self._lighting_v2_profiles = frozenset()
         self._lighting_v2_declared_infrared = None
         self._supports_lighting_scheme_illuminator = False
         self._supports_channel_scoped_illuminator = False
@@ -4201,10 +4213,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             if (
                 (self._supports_profile_mode and not self.is_doorbell())
                 or (
-                    (
-                        self._lighting_v2_has_profiles
-                        or self._lighting_v2_declares_other_profile()
-                    )
+                    self._lighting_v2_has_other_profiles()
                     and not self.is_doorbell()
                     and self._declared_infrared_emitter() is True
                     and self.supports_infrared_light()
@@ -7485,27 +7494,33 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     def _note_lighting_v2_table(self, table: dict) -> None:
         """Remember emitter and profile facts observed in a Lighting_V2 reply.
 
-        An empty reply is not one. Devices answer 200 with no body, and
-        forgetting the emitter then would stop a select-only setup from ever
-        asking again, because this memory is what keeps that read going.
+        What a reply shows is kept, and what one leaves out takes nothing back.
+        Devices answer 200 with no body, and the table is host-wide, so a reply
+        can hold other channels and not this one, or part of this one. The
+        emitter is still fitted. Forgetting it then would stop a select-only
+        setup from ever asking again, because this memory is what keeps that
+        read going. A reload starts from nothing.
         """
         if not table:
             return
-        self._lighting_v2_has_profiles = self._lighting_v2_declares_other_profile(table)
-        self._lighting_v2_declared_infrared = self._parse_declared_infrared_emitter(
-            table
+        self._lighting_v2_profiles |= self._parse_lighting_v2_profiles(table)
+        declared = self._parse_declared_infrared_emitter(table)
+        if declared is not None and not self._lighting_v2_declared_infrared:
+            self._lighting_v2_declared_infrared = declared
+
+    def _parse_lighting_v2_profiles(self, data: dict | None) -> frozenset:
+        """The profiles one Lighting_V2 reply has rows for on this channel."""
+        prefix = f"table.Lighting_V2[{self._channel}]["
+        return frozenset(
+            key[len(prefix) :].split("]", 1)[0]
+            for key in data or {}
+            if key.startswith(prefix)
         )
 
-    def _lighting_v2_declares_other_profile(self, data: dict | None = None) -> bool:
-        """Whether Lighting_V2 carries rows outside profile 0 for this channel."""
-        source = getattr(self, "data", None) if data is None else data
-        if not source:
-            return False
-        prefix = f"table.Lighting_V2[{self._channel}]["
-        zero_prefix = f"{prefix}0]["
-        return any(
-            key.startswith(prefix) and not key.startswith(zero_prefix) for key in source
-        )
+    def _lighting_v2_has_other_profiles(self) -> bool:
+        """Whether this channel has Lighting_V2 rows outside profile 0."""
+        held = self._parse_lighting_v2_profiles(getattr(self, "data", None))
+        return bool((self._lighting_v2_profiles | held) - {"0"})
 
     def _infrared_mode_select_reads_lighting(self) -> bool:
         """Whether the Infrared Mode select alone needs the lighting tables.
@@ -7567,17 +7582,19 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         live one. So the rows are taken from the keys that are there, whatever
         their profile or index, and one banked infrared row anywhere in the
         channel keeps the controls.
+
+        **An emitter once seen stays declared**, whatever the reply held now
+        leaves out: see `_note_lighting_v2_table`. Whether it can be written to
+        at the moment is `infrared_has_usable_row`'s question.
         """
-        data = getattr(self, "data", None)
-        if data:
-            parsed = self._parse_declared_infrared_emitter(data)
-            if parsed is not None or any(
-                key.startswith("table.Lighting_V2[") for key in data
-            ):
-                return parsed
+        if self._lighting_v2_declared_infrared:
+            return True
+        parsed = self._parse_declared_infrared_emitter(getattr(self, "data", None))
+        if parsed is not None:
+            return parsed
         return self._lighting_v2_declared_infrared
 
-    def _parse_declared_infrared_emitter(self, data: dict) -> bool | None:
+    def _parse_declared_infrared_emitter(self, data: dict | None) -> bool | None:
         """Scan one data dict for banked InfraredLight / WhiteLight emitters."""
         if not data:
             return None
@@ -8444,12 +8461,46 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         Night (#1230).
         """
         if self._profile_switches_by_itself:
-            for profile in DAY_NIGHT_SWITCH_PROFILES:
-                row = infrared_v2_row(self.data, self._channel, profile)
-                if row is not None:
-                    return row
+            return next(iter(self._day_night_infrared_rows()), None)
+        return self._infrared_v2_row_in(self.get_profile_mode())
+
+    def _infrared_v2_row_in(self, profile):
+        """`infrared_v2_row` for one profile, by the rule this channel is under.
+
+        Where a banked infrared emitter is declared, only a banked row is one.
+        A write names the bank, and a device declines one naming a field the row
+        does not have, so a stub written first would end the press before the
+        real row was reached. Nor is another profile's row used in place of one
+        the device has and this reply left out: that is a write to a profile
+        the camera is not on.
+        """
+        declared = self._declared_infrared_emitter() is True
+        if declared and self._lighting_v2_profile_is_left_out(profile):
             return None
-        return infrared_v2_row(self.data, self._channel, self.get_profile_mode())
+        return infrared_v2_row(self.data, self._channel, profile, banked_only=declared)
+
+    def _lighting_v2_profile_is_left_out(self, profile) -> bool:
+        """Whether a profile this channel has reported is not in the reply held."""
+        profile = str(profile)
+        return (
+            profile in self._lighting_v2_profiles
+            and profile not in self._parse_lighting_v2_profiles(self.data)
+        )
+
+    def _day_night_infrared_rows(self) -> list:
+        """The rows of a camera that switches by itself, Night's first.
+
+        None while either profile is left out of the reply. It may be the live
+        one, and a write to the other alone would be reported as a success.
+        """
+        if self._declared_infrared_emitter() is True and any(
+            map(self._lighting_v2_profile_is_left_out, DAY_NIGHT_SWITCH_PROFILES)
+        ):
+            return []
+        rows = dict.fromkeys(
+            self._infrared_v2_row_in(profile) for profile in DAY_NIGHT_SWITCH_PROFILES
+        )
+        return [row for row in rows if row is not None]
 
     def get_infrared_other_v2_rows(self) -> list:
         """The rows an infrared write has to reach besides `get_infrared_v2_row`.
@@ -8461,13 +8512,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         """
         if not self._profile_switches_by_itself:
             return []
-        rows = dict.fromkeys(
-            infrared_v2_row(self.data, self._channel, profile)
-            for profile in DAY_NIGHT_SWITCH_PROFILES
-        )
-        return [
-            row for row in rows if row is not None and row != self.get_infrared_v2_row()
-        ]
+        return self._day_night_infrared_rows()[1:]
 
     def infrared_has_usable_row(self) -> bool:
         """Whether the active profile has an addressable infrared row.
@@ -8475,7 +8520,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         A channel that declares banked emitters in `Lighting_V2` (for example,
         `WhiteLight` in profile 0 and `InfraredLight` in profile 1) keeps its
         infrared controls so profile 1 can drive the emitter when active. While
-        a profile with no `InfraredLight` row in `Lighting_V2` is active,
+        a profile with no banked `InfraredLight` row in `Lighting_V2` is active,
         `get_infrared_v2_row()` is None and the legacy `Lighting` table cannot
         address any infrared emitter row.
 

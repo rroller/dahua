@@ -31,9 +31,10 @@ from custom_components.dahua import (
     select as select_module,
 )
 from custom_components.dahua.camera import DahuaCamera
-from custom_components.dahua.client import DahuaClient
+from custom_components.dahua.client import DahuaClient, DahuaWriteDeclined
 from custom_components.dahua.const import CONF_AUTO_DETECT_CHANNEL
 from custom_components.dahua.coordinator import infrared_v2_row
+from custom_components.dahua.infrared import infrared_transports
 from custom_components.dahua.light import DahuaInfraredLight
 from custom_components.dahua.select import DahuaInfraredModeSelect
 
@@ -378,6 +379,9 @@ class _FakeDeviceClient:
             (channel, mode, brightness, str(profile_mode), light_index, bank)
         )
         prefix = f"table.Lighting_V2[{channel}][{profile_mode}][{light_index}]."
+        if f"{prefix}{bank}[0].Light" not in self.lighting_v2:
+            # What a device answers a write naming a field the row does not have.
+            raise DahuaWriteDeclined("10.0.0.5 declined the write: Error")
         self.lighting_v2[f"{prefix}Mode"] = mode
         if bank is not None:
             self.lighting_v2[f"{prefix}{bank}[0].Light"] = str(brightness)
@@ -428,7 +432,7 @@ def _real_coordinator(hass, client, *, channel=0, options=None):
     c._ivs_rules = []
     c._profile_mode = "0"
     c._profile_switches_by_itself = False
-    c._lighting_v2_has_profiles = False
+    c._lighting_v2_profiles = frozenset()
     c._lighting_v2_declared_infrared = None
     c._lighting_v2_samples = 0
     c._lighting_scheme_carried = False
@@ -686,6 +690,81 @@ async def test_select_only_setup_recovers_from_an_empty_lighting_v2_answer(hass)
     assert select.current_option == "auto"
 
 
+@pytest.mark.parametrize(
+    "partial",
+    [
+        pytest.param(
+            _row({}, 0, "WhiteLight", banks=("NearLight",), channel=1),
+            id="only another channel",
+        ),
+        pytest.param(
+            _row({}, 0, "InfraredLight", banks=("MiddleLight",), channel=1),
+            id="only another channel's infrared",
+        ),
+        pytest.param(
+            _row({}, 0, "InfraredLight", banks=()),
+            id="this channel without its banks",
+        ),
+        pytest.param(
+            _row({}, 1, "WhiteLight", banks=("NearLight",)),
+            id="this channel without its infrared row",
+        ),
+    ],
+)
+async def test_select_only_setup_recovers_from_a_partial_lighting_v2_answer(
+    hass, partial
+):
+    """The table is host-wide, so an answer with rows in it may still leave this
+    channel's emitter out. That is not the emitter going away, and forgetting it
+    ended the reads that would have found it again (review of #1291)."""
+    rows = _row({}, 0, "InfraredLight", banks=("MiddleLight",))
+    _row(rows, 1, "WhiteLight", banks=("NearLight",))
+    client = _FakeDeviceClient(
+        "DH-IPC-HDW3549H-AS-PV",
+        lighting_v1=_v1_lighting_row(channel=0, profile=0, mode="Auto"),
+        lighting_v2=rows,
+    )
+    coordinator = _real_coordinator(
+        hass, client, options={"light": False, "select": True}
+    )
+    await coordinator.async_refresh()
+    _light, select, _camera = _entities(coordinator)
+    assert select.available is True
+
+    client.lighting_v2 = dict(partial)
+    await coordinator.async_refresh()
+    assert select.available is False
+    with pytest.raises(HomeAssistantError) as caught:
+        await select.async_select_option("manual")
+    assert caught.value.translation_key == "infrared_not_in_active_profile"
+    assert client.v1_writes == []
+    assert client.v2_writes == []
+
+    client.lighting_v2 = dict(rows)
+    reads = client.lighting_v2_reads
+    await coordinator.async_refresh()
+
+    assert client.lighting_v2_reads == reads + 1
+    assert select.available is True
+    assert select.current_option == "auto"
+
+
+async def test_another_channels_infrared_declares_nothing_for_this_one(hass):
+    """Remembering an emitter must not start from a neighbour's row."""
+    client = _FakeDeviceClient(
+        "DH-IPC-HDW3549H-AS-PV",
+        lighting_v1=_v1_lighting_row(channel=0, profile=0, mode="Auto"),
+        lighting_v2=_row({}, 0, "InfraredLight", banks=("MiddleLight",), channel=1),
+    )
+    coordinator = _real_coordinator(
+        hass, client, options={"light": False, "select": True}
+    )
+    await coordinator.async_refresh()
+
+    assert coordinator.supports_infrared_light() is False
+    assert client.lighting_v2_reads == 1
+
+
 async def test_white_only_profiles_do_not_start_a_video_in_mode_read(hass):
     """The live profile is asked for on infrared's account only.
 
@@ -753,6 +832,119 @@ async def test_profile_one_infrared_is_unavailable_and_refuses_writes_when_profi
     assert client.v2_writes == []
     assert not refusals.is_refused(coordinator, refusals.INFRARED_V1)
     assert not refusals.is_refused(coordinator, refusals.INFRARED_V2)
+
+
+async def test_a_bankless_infrared_stub_is_not_the_emitter_another_profile_declares(
+    hass,
+):
+    """Profile 0 names an InfraredLight with no bank beside its white emitter and
+    profile 1 holds the real one. The stub is not somewhere to write to, so
+    nothing is offered or sent until profile 1 is live (review of #1291)."""
+    client = _profile_one_infrared_client()
+    _row(client.lighting_v2, 1, "InfraredLight", banks=(), profile=0)
+    coordinator = _real_coordinator(hass, client)
+    await coordinator.async_refresh()
+
+    light, select, camera = _entities(coordinator)
+    assert light.available is False
+    assert select.available is False
+    assert select.current_option is None
+
+    for action in (
+        lambda: light.async_turn_on(),
+        lambda: select.async_select_option("off"),
+        lambda: camera.async_set_infrared_mode("On"),
+    ):
+        with pytest.raises(HomeAssistantError) as caught:
+            await action()
+        assert caught.value.translation_key == "infrared_not_in_active_profile"
+    assert client.v1_writes == []
+    assert client.v2_writes == []
+
+    client.video_in_mode["table.VideoInMode[0].Config[0]"] = "1"
+    await coordinator.async_refresh()
+
+    assert light.available is True
+    assert coordinator.get_infrared_v2_row() == ("1", 0, "MiddleLight")
+
+
+async def test_a_bankless_stub_ahead_of_the_banked_row_is_stepped_over(hass):
+    """Both in the live profile: the row that is driven is the one with a bank."""
+    lighting_v2 = _row({}, 0, "InfraredLight", banks=())
+    _row(lighting_v2, 1, "InfraredLight", banks=("NearLight",))
+    client = _FakeDeviceClient(
+        "DH-IPC-HDW3549H-AS-PV",
+        lighting_v1=_v1_lighting_row(channel=0, profile=0, mode="Auto"),
+        lighting_v2=lighting_v2,
+    )
+    coordinator = _real_coordinator(hass, client)
+    await coordinator.async_refresh()
+    _light, select, _camera = _entities(coordinator)
+
+    await select.async_select_option("manual")
+
+    assert [write[3:] for write in client.v2_writes] == [("0", 1, "NearLight")]
+    assert select.current_option == "manual"
+
+
+@pytest.mark.parametrize("banked", ["0", "1", "2"], ids=["day", "night", "neither"])
+async def test_a_day_night_switch_writes_only_the_banked_row(hass, banked):
+    """Both rows are written on such a camera, but a stub is not one of them:
+    it declines the write, and Night's comes first, so Day's was never reached."""
+    lighting_v2 = {}
+    for profile in ("0", "1", "2"):
+        banks = ("MiddleLight",) if profile == banked else ()
+        _row(lighting_v2, 0, "InfraredLight", banks=banks, profile=profile)
+    lighting_v2[f"table.Lighting_V2[0][{banked}][0].Mode"] = "Manual"
+    client = _FakeDeviceClient(
+        "DH-IPC-HDW3849H-AS-NI",
+        lighting_v1=_v1_lighting_row(channel=0, profile=0, mode="Auto"),
+        lighting_v2=lighting_v2,
+        video_in_mode={
+            "table.VideoInMode[0].Mode": "2",
+            "table.VideoInMode[0].Config[0]": "0",
+        },
+    )
+    coordinator = _real_coordinator(hass, client)
+    await coordinator.async_refresh()
+    light, select, _camera = _entities(coordinator)
+
+    if banked == "2":
+        assert light.available is False
+        assert select.available is False
+        with pytest.raises(HomeAssistantError) as caught:
+            await light.async_turn_off()
+        assert caught.value.translation_key == "infrared_not_in_active_profile"
+        assert client.v2_writes == []
+    else:
+        assert light.is_on is True
+        assert select.current_option == "manual"
+        await light.async_turn_off()
+        assert [write[3] for write in client.v2_writes] == [banked]
+        assert light.is_on is False
+        assert not refusals.is_refused(coordinator, refusals.INFRARED_V2)
+    assert client.v1_writes == []
+
+
+async def test_a_device_that_declares_no_banks_keeps_its_bankless_row(hass):
+    """The legacy fallback: no banked emitter anywhere, so nothing says the row
+    is a stub, and a model the name list allows is driven as it always was."""
+    client = _FakeDeviceClient(
+        "DH-IPC-HDW2549TM",
+        lighting_v1=_v1_lighting_row(channel=0, profile=0, mode="Auto"),
+        lighting_v2=_row({}, 0, "InfraredLight", banks=()),
+    )
+    coordinator = _real_coordinator(hass, client)
+    await coordinator.async_refresh()
+    light, select, _camera = _entities(coordinator)
+
+    assert light.available is True
+    assert select.available is True
+    assert coordinator.get_infrared_v2_row() == ("0", 0, "MiddleLight")
+    assert infrared_transports(coordinator) == [
+        refusals.INFRARED_V1,
+        refusals.INFRARED_V2,
+    ]
 
 
 async def test_profile_zero_infrared_is_unavailable_when_profile_one_white_only_is_active(
@@ -925,3 +1117,112 @@ async def test_profile_zero_infrared_on_day_night_auto_switch_drives_day_v2_dire
     assert client.v1_writes == []
     assert client.v2_writes == [(0, "Manual", 60, "0", 0, "MiddleLight")]
     assert client.lighting_v2["table.Lighting_V2[0][0][0].MiddleLight[0].Light"] == "60"
+
+
+# What a sweep over profile layouts, stubs and partial replies found.
+
+
+_SWITCHES = {
+    "table.VideoInMode[0].Mode": "2",
+    "table.VideoInMode[0].Config[0]": "0",
+}
+
+
+class _DecoyV1Client(_FakeDeviceClient):
+    """v1 accepts and drives nothing (#647), and every Lighting_V2 reply from the
+    first write onwards leaves out the keys holding `left_out`."""
+
+    left_out = None
+
+    async def async_get_lighting_v2(self):
+        rows = await super().async_get_lighting_v2()
+        if self.left_out is None or not (self.v1_writes or self.v2_writes):
+            return rows
+        return {k: v for k, v in rows.items() if self.left_out not in k}
+
+
+@pytest.mark.parametrize("left_out", ["V2[0]", "V2[0][1]", "].Mode"])
+async def test_a_readback_without_the_row_is_not_a_success(hass, left_out):
+    """v1 agreeing with what was just written to it says nothing about the light.
+    The row is still written, and what cannot be checked is said to be so."""
+    lighting_v2 = _row({}, 0, "InfraredLight", banks=("MiddleLight",), profile=0)
+    _row(lighting_v2, 0, "InfraredLight", banks=("MiddleLight",), profile=1)
+    client = _DecoyV1Client(
+        "DH-IPC-HDW3549H-AS-PV",
+        lighting_v1=_v1_lighting_row(channel=0, profile=0, mode="Auto"),
+        lighting_v2=lighting_v2,
+        video_in_mode={"table.VideoInMode[0].Config[0]": "1"},
+    )
+    client.left_out = left_out
+    coordinator = _real_coordinator(hass, client)
+    await coordinator.async_refresh()
+    _light, select, _camera = _entities(coordinator)
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await select.async_select_option("manual")
+
+    assert caught.value.translation_key == "infrared_write_unconfirmed"
+    assert [write[3] for write in client.v2_writes] == ["1"]
+    assert client.lighting_v2["table.Lighting_V2[0][1][0].Mode"] == "Manual"
+    assert not refusals.is_refused(coordinator, refusals.INFRARED_V1)
+    assert not refusals.is_refused(coordinator, refusals.INFRARED_V2)
+
+
+@pytest.mark.parametrize(
+    "video_in_mode,left_out",
+    [
+        ({"table.VideoInMode[0].Config[0]": "1"}, "1"),
+        (_SWITCHES, "0"),
+        (_SWITCHES, "1"),
+    ],
+    ids=["the live profile", "day of a switching camera", "night of one"],
+)
+async def test_a_profile_left_out_of_a_reply_is_not_replaced_by_another(
+    hass, video_in_mode, left_out
+):
+    rows = _row({}, 0, "InfraredLight", banks=("MiddleLight",), profile=0)
+    _row(rows, 0, "InfraredLight", banks=("MiddleLight",), profile=1)
+    client = _FakeDeviceClient(
+        "DH-IPC-HDW3549H-AS-PV",
+        lighting_v1=_v1_lighting_row(channel=0, profile=0, mode="Auto"),
+        lighting_v2=rows,
+        video_in_mode=video_in_mode,
+    )
+    coordinator = _real_coordinator(hass, client)
+    await coordinator.async_refresh()
+    light, _select, _camera = _entities(coordinator)
+    assert light.available is True
+
+    client.lighting_v2 = {
+        k: v for k, v in rows.items() if f"V2[0][{left_out}]" not in k
+    }
+    await coordinator.async_refresh()
+
+    assert light.available is False
+    with pytest.raises(HomeAssistantError):
+        await light.async_turn_on()
+    assert client.v1_writes == client.v2_writes == []
+
+    client.lighting_v2 = dict(rows)
+    await coordinator.async_refresh()
+    assert light.available is True
+
+
+async def test_a_switching_camera_with_no_banked_row_keeps_the_v1_table(hass):
+    """A v2 write names a bank its row does not have and is declined, so v1 is
+    the only path that can work there and has to be tried."""
+    client = _FakeDeviceClient(
+        "DH-IPC-HDW2549TM",
+        # A third profile is what has the integration read VideoInMode here.
+        lighting_v1=_v1_lighting_row(profile=0) | _v1_lighting_row(profile=2),
+        lighting_v2=_row({}, 0, "InfraredLight", banks=()),
+        video_in_mode=_SWITCHES,
+    )
+    coordinator = _real_coordinator(hass, client)
+    await coordinator.async_refresh()
+
+    assert coordinator._profile_switches_by_itself is True
+    assert infrared_transports(coordinator) == [
+        refusals.INFRARED_V1,
+        refusals.INFRARED_V2,
+    ]

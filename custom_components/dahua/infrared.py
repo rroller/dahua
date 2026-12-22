@@ -223,11 +223,14 @@ def infrared_transports(coordinator) -> list:
     row there, and cannot reach both profiles. Nor can the check after it always
     tell: on a light already on, a new level written to a v1 row that drives
     nothing reads back `Manual` as asked, and v2 was never tried (#1230).
+    With one row there, only where it is a declared emitter: a v2 write names a
+    brightness bank, and a row without one declines it, so v1 has to stay.
     """
     if not infrared_has_usable_row(coordinator):
         return []
     if coordinator.get_infrared_other_v2_rows() or (
         getattr(coordinator, "_profile_switches_by_itself", False)
+        and coordinator._declared_infrared_emitter() is True
         and coordinator.get_infrared_v2_row() is not None
     ):
         return [refusals.INFRARED_V2]
@@ -288,7 +291,7 @@ def _stored_level(coordinator, row: str, bank: str | None, otherwise: int):
 
 
 async def _async_write_v2_rows(
-    coordinator, mode: str, brightness: int, level_given: bool
+    coordinator, mode: str, brightness: int, level_given: bool, known_row
 ) -> list:
     """Write the mode to every Lighting_V2 row this channel may be using.
 
@@ -298,10 +301,13 @@ async def _async_write_v2_rows(
     see `get_infrared_other_v2_rows`. Each profile has its own level there, and
     @sdrapha's had Day at 100 and Night at 1 (#1230). So a press that named no
     level leaves each row the one it holds, and a press that named one sets both.
+
+    `known_row` is the row held before anything was written. The reply that
+    checked the v1 write may have left it out, and it is still the one to write.
     """
     channel = coordinator.get_channel()
     rows = [
-        coordinator.get_infrared_v2_row(),
+        coordinator.get_infrared_v2_row() or known_row,
         *coordinator.get_infrared_other_v2_rows(),
     ]
     for profile, index, bank in rows:
@@ -431,6 +437,10 @@ async def async_write_infrared_mode(
             translation_placeholders={"device": device},
         )
 
+    # Held from before the first write, because the reply that checks one can
+    # leave the row out.
+    known_row = coordinator.get_infrared_v2_row()
+    mode_was_known = bool(coordinator.get_infrared_mode())
     last = None
     reported = None
     for position, path in enumerate(untried):
@@ -441,7 +451,7 @@ async def async_write_infrared_mode(
         try:
             if path == refusals.INFRARED_V2:
                 rows = await _async_write_v2_rows(
-                    coordinator, mode, brightness, level_given
+                    coordinator, mode, brightness, level_given, known_row
                 )
             else:
                 await coordinator.client.async_set_lighting_v1_mode(
@@ -499,6 +509,11 @@ async def async_write_infrared_mode(
             missing = reported is None
         else:
             reported = coordinator.get_infrared_mode()
+            # The row the light follows was there and is not, or says nothing.
+            # v1 agreeing with what was just written to it is not an answer.
+            missing = known_row is not None and (
+                not reported or coordinator.get_infrared_v2_row() is None
+            )
 
         # Before the readback is believed in either direction. Under Smart Dual
         # Light a match does not mean the light moved, and a mismatch does not
@@ -558,6 +573,15 @@ async def async_write_infrared_mode(
             if instead is None:
                 return
             continue
+
+        if missing and instead is not None:
+            # Nothing is learnt: the path may have worked. The next one is tried
+            # because it may equally not have.
+            continue
+
+        if missing and not mode_was_known:
+            # A row that never reports its mode has nothing to be checked by.
+            return
 
         if missing:
             raise HomeAssistantError(
