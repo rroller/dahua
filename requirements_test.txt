@@ -1,3 +1,6 @@
 pytest-homeassistant-custom-component==0.13.366
 pycares>=4.0.0,<6.0.0
 PyTurboJPEG
+# habluetooth 10 dropped habluetooth.util.recover_adapter, which the pin above still
+# patches in a fixture, so every test errors at setup. 9.0.0 is what CI last passed on.
+habluetooth<10
