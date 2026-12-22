@@ -392,8 +392,9 @@ def infrared_v2_row(data: dict, channel: int, profile_mode):
     reports 0 through 8) and the poll only holds the one it reads.
     """
     for profile in dict.fromkeys([str(profile_mode), "0"]):
+        profile_prefix = "table.Lighting_V2[{0}][{1}][".format(channel, profile)
         for index in range(MAX_LIGHTING_V2_LIGHTS):
-            base = "table.Lighting_V2[{0}][{1}][{2}].".format(channel, profile, index)
+            base = "{0}{1}].".format(profile_prefix, index)
             if data.get(base + "LightType") != INFRARED_LIGHT:
                 continue
             bank = next(
@@ -405,6 +406,10 @@ def infrared_v2_row(data: dict, channel: int, profile_mode):
                 LIGHT_BRIGHTNESS_BANKS[0],
             )
             return (profile, index, bank)
+        # Do not borrow profile 0's infrared row when the active profile is
+        # explicitly present in Lighting_V2 and declares no InfraredLight.
+        if any(key.startswith(profile_prefix) for key in data):
+            return None
     return None
 
 
@@ -1453,6 +1458,14 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # not read VideoInMode, as `_profile_mode` is.
     _profile_switches_by_itself: bool = False
 
+    # Active profile index, whether Lighting_V2 declares profiles beyond 0, and
+    # whether Lighting_V2 declares banked infrared emitters for this channel.
+    # On the class as well as in __init__ because object.__new__ test doubles
+    # set only the attributes they need.
+    _profile_mode: str = "0"
+    _lighting_v2_has_profiles: bool = False
+    _lighting_v2_declared_infrared: bool | None = None
+
     # One per channel, built on first use. See `illuminator_lock`.
     _illuminator_locks: dict | None = None
 
@@ -1722,6 +1735,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         self._max_streams = 3  # 1 main stream + 2 sub-streams by default
 
         self._supports_lighting_v2 = False
+        self._lighting_v2_has_profiles = False
+        self._lighting_v2_declared_infrared = None
         self._supports_lighting_scheme_illuminator = False
         self._supports_channel_scoped_illuminator = False
         self._lighting_schemes = None
@@ -2349,11 +2364,15 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_retry_lighting_v2(self) -> bool:
         """Whether an illuminator turned up that was missed at setup."""
         try:
-            await self.client.async_get_lighting_v2()
+            table = await self.client.async_get_lighting_v2()
         except PROBE_FAILED as probe_error:
             self._note_probe_refusal("lighting_v2", probe_error)
             return False
         self._note_probe_answered("lighting_v2")
+        if isinstance(table, dict):
+            self._note_lighting_v2_table(table)
+            if isinstance(getattr(self, "data", None), dict):
+                self.data.update(table)
         if not self._supports_lighting_v2:
             self._supports_lighting_v2 = True
             await self._async_discover_illuminator_route()
@@ -4009,21 +4028,23 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 self._supports_floodlightmode = self.supports_floodlightmode()
 
                 self._supports_lighting = await self.async_detect_lighting_support()
-                _LOGGER.debug(
-                    "Device supports infrared lighting=%s",
-                    self.supports_infrared_light(),
-                )
 
                 # Checking lighting_v2 support
+                lighting_v2_probe = None
                 try:
-                    await self.client.async_get_lighting_v2()
+                    lighting_v2_probe = await self.client.async_get_lighting_v2()
                     self._supports_lighting_v2 = True
                 except PROBE_FAILED as probe_error:
                     self._note_probe_refusal("lighting_v2", probe_error)
                     self._supports_lighting_v2 = False
-                    pass
+                if isinstance(lighting_v2_probe, dict):
+                    self._note_lighting_v2_table(lighting_v2_probe)
                 _LOGGER.debug(
                     "Device supports Lighting_V2=%s", self._supports_lighting_v2
+                )
+                _LOGGER.debug(
+                    "Device supports infrared lighting=%s",
+                    self.supports_infrared_light(),
                 )
 
                 # IPC-Color4M-TZ accepts ordinary Lighting_V2 writes but its
@@ -4179,6 +4200,16 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             # We need the profile mode (0=day, 1=night, 2=scene)
             if (
                 (self._supports_profile_mode and not self.is_doorbell())
+                or (
+                    (
+                        self._lighting_v2_has_profiles
+                        or self._lighting_v2_declares_other_profile()
+                    )
+                    and not self.is_doorbell()
+                    and self._declared_infrared_emitter() is True
+                    and self.supports_infrared_light()
+                    and self._wanted_by(LIGHT, SELECT)
+                )
                 or (self.supports_profile_management() and self._wanted_by(SELECT))
                 or (self.supports_profile_schedule() and self._wanted_by(TIME))
                 or (self.supports_video_color("Style") and self._wanted_by(SELECT))
@@ -4291,7 +4322,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 )
             if self._supports_ptz_position and self._wanted_by(SELECT):
                 coros.append(asyncio.ensure_future(_ptz_position()))
-            if self.supports_infrared_light() and self._wanted_by(LIGHT):
+            if (
+                self.supports_infrared_light() and self._wanted_by(LIGHT)
+            ) or self._infrared_mode_select_reads_lighting():
                 coros.append(
                     asyncio.ensure_future(
                         self.client.async_get_config_lighting(
@@ -4420,13 +4453,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 coros.append(
                     asyncio.ensure_future(self._async_fetch_video_in_day_night())
                 )
-            # Lighting_V2 is the light platform's table -- except that the
-            # Amcrest doorbell's "Security Light" is a *select*, and its
-            # current_option reads table.Lighting_V2[0][0][1].Mode/.State. A
-            # select is not a light, so gating this on LIGHT alone left that
-            # entity reading an absent table and reporting "Off" forever for
-            # anyone who turned the light platform off. The condition mirrors
-            # the one select.py creates it under, so nothing else over-fetches.
+            # Lighting_V2 is the light platform's table, plus two selects that
+            # read from it: the Amcrest doorbell's "Security Light" select
+            # (`table.Lighting_V2[0][0][1].Mode/.State`) and the Infrared Mode
+            # select (`table.Lighting_V2[c][p][i].Mode` and emitter gating).
             if self._supports_lighting_v2 and (
                 self._wanted_by(LIGHT)
                 or (
@@ -4434,6 +4464,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                     and self.supports_security_light()
                     and self._wanted_by(SELECT)
                 )
+                or self._infrared_mode_select_reads_lighting()
             ):
                 coros.append(asyncio.ensure_future(self._async_fetch_lighting_v2()))
             if getattr(
@@ -7413,10 +7444,11 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         )
 
     def supports_infrared_light(self) -> bool:
-        """
-        Returns true if this camera has an infrared light. For example, the
-        IPC-HDW3849HP-AS-PV does not, while dual-light -AS-PV models that
-        declare a banked InfraredLight row in Lighting_V2 do.
+        """Return whether this channel has an infrared light.
+
+        Banked `Lighting_V2` emitter declarations decide first, falling back to
+        the legacy model-name exclusions (`-AS-PV`, `-AS-NI`, `LED-S2`) when the
+        table names no banked emitters.
         """
         if not self._supports_lighting:
             return False
@@ -7449,6 +7481,45 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             and "-AS-NI" not in self.model
             and "LED-S2" not in self.model
         )  # IPC-HFW2439SP-SA-LED-S2 also has no infrared light
+
+    def _note_lighting_v2_table(self, table: dict) -> None:
+        """Remember emitter and profile facts observed in a Lighting_V2 reply.
+
+        An empty reply is not one. Devices answer 200 with no body, and
+        forgetting the emitter then would stop a select-only setup from ever
+        asking again, because this memory is what keeps that read going.
+        """
+        if not table:
+            return
+        self._lighting_v2_has_profiles = self._lighting_v2_declares_other_profile(table)
+        self._lighting_v2_declared_infrared = self._parse_declared_infrared_emitter(
+            table
+        )
+
+    def _lighting_v2_declares_other_profile(self, data: dict | None = None) -> bool:
+        """Whether Lighting_V2 carries rows outside profile 0 for this channel."""
+        source = getattr(self, "data", None) if data is None else data
+        if not source:
+            return False
+        prefix = f"table.Lighting_V2[{self._channel}]["
+        zero_prefix = f"{prefix}0]["
+        return any(
+            key.startswith(prefix) and not key.startswith(zero_prefix) for key in source
+        )
+
+    def _infrared_mode_select_reads_lighting(self) -> bool:
+        """Whether the Infrared Mode select alone needs the lighting tables.
+
+        Only where this channel's own `Lighting_V2` declared a banked infrared
+        emitter, which the setup probe has already found out. Asking
+        `supports_infrared_light()` instead would read both tables on every
+        model the name list does not exclude, for as long as Select is enabled.
+        """
+        return (
+            self._wanted_by(SELECT)
+            and self._declared_infrared_emitter() is True
+            and self.supports_infrared_light()
+        )
 
     def _declared_infrared_emitter(self) -> bool | None:
         """Whether this channel's Lighting_V2 emitters include infrared.
@@ -7497,7 +7568,17 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         their profile or index, and one banked infrared row anywhere in the
         channel keeps the controls.
         """
-        data = getattr(self, "data", None) or {}
+        data = getattr(self, "data", None)
+        if data:
+            parsed = self._parse_declared_infrared_emitter(data)
+            if parsed is not None or any(
+                key.startswith("table.Lighting_V2[") for key in data
+            ):
+                return parsed
+        return self._lighting_v2_declared_infrared
+
+    def _parse_declared_infrared_emitter(self, data: dict) -> bool | None:
+        """Scan one data dict for banked InfraredLight / WhiteLight emitters."""
         if not data:
             return None
         prefix = "table.Lighting_V2[{0}][".format(self._channel)
@@ -8288,6 +8369,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 ),
                 "",
             )
+        if not self.infrared_has_usable_row():
+            return ""
         return self.data.get(
             "table.Lighting[{0}][{1}].Mode".format(
                 self._channel, self.get_infrared_profile()
@@ -8317,9 +8400,16 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         """The brightness bank this channel's infrared emitter uses."""
         if self.infrared_uses_lighting_v2():
             return self.get_infrared_v2_row()[2]
-        return infrared_brightness_bank(
+        bank = infrared_brightness_bank(
             self.data, self._channel, self.get_infrared_profile()
         )
+        if bank is not None:
+            return bank
+        if self._declared_infrared_emitter() is True:
+            row = self.get_infrared_v2_row()
+            if row is not None:
+                return row[2]
+        return None
 
     def lighting_v2_samples(self) -> int:
         """How many real Lighting_V2 readings this channel's poll has taken.
@@ -8353,12 +8443,13 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         live cannot be read there, and infrared is for the dark, when it is
         Night (#1230).
         """
-        profile = (
-            DAY_NIGHT_SWITCH_PROFILES[0]
-            if self._profile_switches_by_itself
-            else self.get_profile_mode()
-        )
-        return infrared_v2_row(self.data, self._channel, profile)
+        if self._profile_switches_by_itself:
+            for profile in DAY_NIGHT_SWITCH_PROFILES:
+                row = infrared_v2_row(self.data, self._channel, profile)
+                if row is not None:
+                    return row
+            return None
+        return infrared_v2_row(self.data, self._channel, self.get_profile_mode())
 
     def get_infrared_other_v2_rows(self) -> list:
         """The rows an infrared write has to reach besides `get_infrared_v2_row`.
@@ -8377,6 +8468,23 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         return [
             row for row in rows if row is not None and row != self.get_infrared_v2_row()
         ]
+
+    def infrared_has_usable_row(self) -> bool:
+        """Whether the active profile has an addressable infrared row.
+
+        A channel that declares banked emitters in `Lighting_V2` (for example,
+        `WhiteLight` in profile 0 and `InfraredLight` in profile 1) keeps its
+        infrared controls so profile 1 can drive the emitter when active. While
+        a profile with no `InfraredLight` row in `Lighting_V2` is active,
+        `get_infrared_v2_row()` is None and the legacy `Lighting` table cannot
+        address any infrared emitter row.
+
+        Channels that declare no banked `Lighting_V2` emitters continue to use
+        the legacy `Lighting` table.
+        """
+        if self._declared_infrared_emitter() is True:
+            return self.get_infrared_v2_row() is not None
+        return True
 
     def infrared_reads_lighting_v2(self) -> bool:
         """Whether this channel's infrared state should be *read* from Lighting_V2.
@@ -8433,6 +8541,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 )
             )
         else:
+            if not self.infrared_has_usable_row():
+                return None
             bank = self.get_infrared_bank()
             if bank is None:
                 # A doorbell's infrared has no brightness bank, so there is no
@@ -9677,6 +9787,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         # reading from the carried one above, which is otherwise invisible: see
         # `async_write_infrared_mode`, which must not learn a permanent refusal
         # from a sample that may predate the write it is checking.
+        if isinstance(table, dict):
+            self._note_lighting_v2_table(table)
         self._lighting_v2_samples += 1
         return table
 

@@ -203,6 +203,14 @@ async def _async_scheme_behind_a_refusal(coordinator) -> tuple[bool, str | None]
     return known, next((scheme for scheme in holding if scheme), None)
 
 
+def infrared_has_usable_row(coordinator) -> bool:
+    """Whether the coordinator currently addresses a usable infrared row."""
+    check = getattr(coordinator, "infrared_has_usable_row", None)
+    if check is None:
+        return True
+    return check()
+
+
 def infrared_transports(coordinator) -> list:
     """The write paths available for this channel, in the order to try them.
 
@@ -216,7 +224,12 @@ def infrared_transports(coordinator) -> list:
     tell: on a light already on, a new level written to a v1 row that drives
     nothing reads back `Manual` as asked, and v2 was never tried (#1230).
     """
-    if coordinator.get_infrared_other_v2_rows():
+    if not infrared_has_usable_row(coordinator):
+        return []
+    if coordinator.get_infrared_other_v2_rows() or (
+        getattr(coordinator, "_profile_switches_by_itself", False)
+        and coordinator.get_infrared_v2_row() is not None
+    ):
         return [refusals.INFRARED_V2]
     paths = [refusals.INFRARED_V1]
     if coordinator.get_infrared_v2_row() is not None:
@@ -231,10 +244,8 @@ def infrared_write_is_refused(coordinator) -> bool:
     refused, so reporting it as refused then would take the control away while a
     working path remained.
     """
-    return all(
-        refusals.is_refused(coordinator, path)
-        for path in infrared_transports(coordinator)
-    )
+    paths = infrared_transports(coordinator)
+    return bool(paths) and all(refusals.is_refused(coordinator, path) for path in paths)
 
 
 def _readback_is_fresh(coordinator, samples_before: int) -> bool:
@@ -377,6 +388,13 @@ async def async_write_infrared_mode(
     """
     device = coordinator.get_device_name()
     channel = coordinator.get_channel()
+
+    if not infrared_has_usable_row(coordinator):
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="infrared_not_in_active_profile",
+            translation_placeholders={"device": device},
+        )
 
     if mode != "Auto":
         # `Manual` and `Off` are the two that were measured to do nothing.
