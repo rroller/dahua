@@ -1157,9 +1157,15 @@ class DahuaAllChannelTitlesOverlaySwitch(DahuaHostEntity, SwitchEntity):
         one reads all of them, so without these it would go on showing a title
         as visible until the carrying channel's next poll, after another
         channel's switch had hidden it.
+
+        Every channel of the entry, whether or not it has a title overlay yet.
+        One whose VideoWidget read failed at setup can answer on a later poll,
+        and from then on it counts in `is_on`. Asking `_channels()` here would
+        leave that change unwritten until some other channel polled. What is
+        read and written is still decided by `_channels()`.
         """
         await super().async_added_to_hass()
-        for coordinator in self._channels():
+        for coordinator in entry_coordinators(self.config_entry).values():
             if coordinator is not self._coordinator:
                 self.async_on_remove(
                     coordinator.async_add_listener(self._handle_coordinator_update)

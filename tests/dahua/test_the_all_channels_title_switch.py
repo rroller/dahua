@@ -32,6 +32,7 @@ Reintroduced one at a time against the real source:
 | a channel with no value counted as an answer | `it_is_unavailable_until_some_channel_has_a_value` |
 | the id taken from the carrying channel | `the_id_is_the_boxes` |
 | no listener on the other channels | `it_follows_every_channel_not_only_its_own` |
+| only the channels with a title at setup followed | `it_follows_every_channel_not_only_its_own`, `a_title_found_after_the_switch_was_added_is_shown_at_once` |
 | filed under the carrying channel | `it_is_filed_on_the_recorder` |
 | the channels not asked to poll again | `every_channel_is_asked_to_poll_again_even_after_a_refusal` |
 | the refusals swallowed | `a_refusal_does_not_stop_the_other_channels` |
@@ -490,7 +491,7 @@ async def test_the_url_names_the_channel_title_of_each_channel():
 
 async def test_it_follows_every_channel_not_only_its_own(monkeypatch):
     """Its own coordinator is followed by the base class. The others are
-    followed here, and the channel with no title is not."""
+    followed here, the one with no title included: it may find one later."""
     channels = [_Channel(0), _Channel(1), _Channel(2, title=False), _Channel(3)]
     switch = _switch(channels)
     removed = []
@@ -505,5 +506,37 @@ async def test_it_follows_every_channel_not_only_its_own(monkeypatch):
 
     await switch.async_added_to_hass()
 
-    assert [len(c.listeners) for c in channels] == [0, 1, 0, 1]
-    assert len(removed) == 2, "each listener is removed with the entity"
+    assert [len(c.listeners) for c in channels] == [0, 1, 1, 1]
+    assert len(removed) == 3, "each listener is removed with the entity"
+
+
+async def test_a_title_found_after_the_switch_was_added_is_shown_at_once(monkeypatch):
+    """rroller's case on #1317. Channel 1 has no overlay when the switch is
+    added and finds one on a later poll. That poll turns `is_on` true, so that
+    poll has to write it: channel 0, which carries the switch, has not moved."""
+    first, second = _Channel(0, shown=False), _Channel(1, title=False, shown=True)
+    switch = _switch([first, second])
+    switch.async_on_remove = lambda unsubscribe: None
+    written = []
+    switch.async_write_ha_state = lambda: written.append(switch.is_on)
+
+    async def _base_added(self):
+        return None
+
+    monkeypatch.setattr(
+        switch_module.DahuaHostEntity, "async_added_to_hass", _base_added, raising=False
+    )
+    await switch.async_added_to_hass()
+    assert switch.is_on is False
+
+    def _poll(channel):
+        for listener in list(channel.listeners):
+            listener()
+
+    # Followed is not the same as counted: with no overlay it is not read.
+    _poll(second)
+    assert written == [False]
+
+    second._title = True
+    _poll(second)
+    assert written == [False, True]
