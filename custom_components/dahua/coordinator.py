@@ -2619,17 +2619,25 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_probe_cloud_connection(self) -> bool:
         """Ask for the cloud table, and judge on the key the switch reads.
 
-        `async_get_config` turns an HTTP refusal into {}, so a probe written as
-        "did the read raise" concludes that every device has this. Measured on
-        a VTO2000A, which answers HTTP 500 for VSP_PaaS while four other tables
-        answer 200 on the same request with the same credentials, and on a
-        VTO2311R-WP, which answers with the table, `table.VSP_PaaS.Enable`
-        included.
+        On the key and not on the read having worked: a 200 can carry a table
+        without it. Measured on a VTO2311R-WP, which answers with the table,
+        `table.VSP_PaaS.Enable` included.
+
+        A 400 or a table without the key settles it. A timeout or a 5xx does
+        not: see `probe_failure_is_temporary`. A VTO2000A answers HTTP 500 for
+        VSP_PaaS every time, while four other tables answer 200 on the same
+        request with the same credentials. Nothing in one 500 tells that from a
+        device still starting, so it is asked `MAX_CAPABILITY_RETRIES` more
+        times and then left alone, still without a switch.
         """
         try:
             table = await self.client.async_get_cloud_connection()
         except PROBE_FAILED as probe_error:
             self._note_probe_refusal("cloud_connection", probe_error)
+            if probe_failure_is_temporary(probe_error):
+                # A status makes `_note_probe_refusal` call it an answer. This
+                # one is not, so a later poll asks again.
+                self._probe_refusals["cloud_connection"]["answered"] = False
             self._supports_cloud_connection = False
             return False
         self._note_probe_answered("cloud_connection")
