@@ -57,7 +57,6 @@ def _refused(status):
 CONFIG_READERS = [
     ("async_get_video_talk_phone_general", "VideoTalkPhoneGeneral"),
     ("async_get_cloud_connection", "VSP_PaaS"),
-    ("async_get_sync_locality", "SyncLocalityConfig"),
     ("async_get_external_doorbell", "ExternalDoorBell"),
     ("async_get_intelli_tour", "IntelliTour"),
 ]
@@ -98,6 +97,10 @@ def test_no_two_config_readers_ask_for_the_same_table():
         (
             "async_probe_encode",
             "/cgi-bin/configManager.cgi?action=getConfig&name=Encode",
+        ),
+        (
+            "async_get_sync_locality",
+            "/cgi-bin/configManager.cgi?action=getConfig&name=SyncLocalityConfig",
         ),
         (
             "async_get_storage_device_info",

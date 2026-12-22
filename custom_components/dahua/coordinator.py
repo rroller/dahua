@@ -2659,6 +2659,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
 
         Only a recorder adds cameras, so nothing else is asked. The gate is in
         here rather than at the call so that the retry applies the same one.
+
+        A 400 or a table without the key settles it. A timeout or a 5xx does
+        not: see `probe_failure_is_temporary`.
         """
         if not self.is_recorder_host():
             return False
@@ -2666,6 +2669,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             table = await self.client.async_get_sync_locality()
         except PROBE_FAILED as probe_error:
             self._note_probe_refusal("h265_auto_switch", probe_error)
+            if probe_failure_is_temporary(probe_error):
+                # A status makes `_note_probe_refusal` call it an answer. A 503
+                # is not one, so a later poll asks again (rroller on #1321).
+                self._probe_refusals["h265_auto_switch"]["answered"] = False
             self._supports_h265_auto_switch = False
             return False
         self._note_probe_answered("h265_auto_switch")

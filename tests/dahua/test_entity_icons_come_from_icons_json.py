@@ -86,6 +86,7 @@ WAS = {
     # New with the overlay visibility switches ported from the Intelbras fork.
     ("switch", "timestamp_overlay"): "mdi:clock-outline",
     ("switch", "channel_title_overlay"): "mdi:format-title",
+    ("switch", "channel_title_overlay_all"): "mdi:format-title",
     ("switch", "custom_title_overlay"): "mdi:text-box-outline",
     # Moved once #843 gave these three a translation key. The two pairs are one
     # entity each under either of its two keys, because the name is a capability

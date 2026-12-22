@@ -14,6 +14,9 @@ Reintroduced one at a time against the real source:
 | a camera asked for the table | `a_camera_is_not_asked` |
 | judged on the read rather than on the key | `a_recorder_without_the_key_gets_no_switch` |
 | the retry not registered | `a_table_that_arrives_late_is_announced` |
+| a 503 filed as an answer | `a_recorder_that_was_busy_at_setup_is_asked_again` |
+| an HTTP error read as an empty table | `a_recorder_that_was_busy_at_setup_is_asked_again` |
+| a definite refusal asked again | `a_definite_no_is_not_asked_again` |
 | the whole table kept by the poll | `the_poll_keeps_only_the_one_key` |
 | a silent read clearing the value | `a_read_that_says_nothing_carries_the_previous_answer` |
 | not read yet shown as off | `not_read_yet_is_unknown_rather_than_off` |
@@ -129,6 +132,66 @@ async def test_a_table_that_arrives_late_is_announced(monkeypatch):
 
     assert coordinator.supports_h265_auto_switch() is True
     assert announced == [SERIAL + "_0"]
+
+
+def _through_the_real_client(monkeypatch, *answers):
+    """The coordinator over a real `DahuaClient`, with only its `get` replaced.
+
+    What an HTTP error becomes on the way up is decided in the client, so a
+    double standing in for the reader cannot show it (rroller on #1321).
+    """
+    monkeypatch.setattr(
+        coordinator_module, "async_notify_capability_discovered", lambda *args: None
+    )
+    coordinator = _coordinator()
+    client = object.__new__(DahuaClient)
+    left, asked = list(answers), []
+
+    async def get(url, verify_ok=False):
+        asked.append(url)
+        answer = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(answer, int):
+            raise ClientResponseError(None, None, status=answer)
+        return dict(answer)
+
+    client.get = get
+    coordinator.client = client
+    return coordinator, asked
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504, 408, 429])
+async def test_a_recorder_that_was_busy_at_setup_is_asked_again(monkeypatch, status):
+    coordinator, asked = _through_the_real_client(monkeypatch, status, TABLE)
+
+    assert await coordinator._async_probe_h265_auto_switch() is False
+    await coordinator._async_retry_unanswered_capabilities()
+
+    assert len(asked) == 2
+    assert coordinator.supports_h265_auto_switch() is True
+    assert coordinator.probes_that_did_not_answer() == set()
+
+
+@pytest.mark.parametrize("answer", [400, 403, 404, 501, WITHOUT_THE_KEY, {}])
+async def test_a_definite_no_is_not_asked_again(monkeypatch, answer):
+    """The good table behind it is there to be found if it is."""
+    coordinator, asked = _through_the_real_client(monkeypatch, answer, TABLE)
+
+    assert await coordinator._async_probe_h265_auto_switch() is False
+    await coordinator._async_retry_unanswered_capabilities()
+
+    assert len(asked) == 1
+    assert coordinator.supports_h265_auto_switch() is False
+
+
+async def test_a_recorder_that_goes_on_failing_is_not_asked_for_ever(monkeypatch):
+    coordinator, asked = _through_the_real_client(monkeypatch, 503)
+
+    await coordinator._async_probe_h265_auto_switch()
+    for _ in range(coordinator_module.MAX_CAPABILITY_RETRIES + 3):
+        await coordinator._async_retry_unanswered_capabilities()
+
+    assert len(asked) == 1 + coordinator_module.MAX_CAPABILITY_RETRIES
+    assert coordinator.supports_h265_auto_switch() is False
 
 
 # --- the poll ----------------------------------------------------------------

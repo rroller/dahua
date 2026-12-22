@@ -141,6 +141,7 @@ WAS = {
     ("switch", "mirror"): "Image mirror",
     ("switch", "timestamp_overlay"): "Timestamp Overlay",
     ("switch", "channel_title_overlay"): "Channel Title Overlay",
+    ("switch", "channel_title_overlay_all"): "Channel Title Overlay, All Channels",
     ("switch", "custom_title_overlay"): "Custom Title Overlay",
     ("light", "infrared"): "Infrared",
     ("light", "illuminator"): "Illuminator",

@@ -61,6 +61,7 @@ from custom_components.dahua.select import (
 from custom_components.dahua.switch import (
     DahuaAlarmOutputSwitch,
     DahuaAudioNoiseFilterSwitch,
+    DahuaAllChannelTitlesOverlaySwitch,
     DahuaChannelTitleOverlaySwitch,
     DahuaCloudConnectionSwitch,
     DahuaH265AutoSwitch,
@@ -393,6 +394,11 @@ BOX_SUFFIXES = [
     ("_alarm_output_3", lambda c: DahuaAlarmOutputSwitch(c, _Entry(), output=3)),
     # One setting for the recorder, whichever channel carries the switch.
     ("_h265_auto_switch", lambda c: _bare(DahuaH265AutoSwitch, c)),
+    # One switch for every channel's title, so it is no one channel's.
+    (
+        "_channel_title_overlay_all",
+        lambda c: _bare(DahuaAllChannelTitlesOverlaySwitch, c),
+    ),
 ]
 
 

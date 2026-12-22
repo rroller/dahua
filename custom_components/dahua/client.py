@@ -6885,8 +6885,14 @@ class DahuaClient:
             table.SyncLocalityConfig.VideoStandardEnable=true
 
         The first is the one its web page calls "H.265 Auto Switch".
+
+        Strict, unlike `async_get_config`, which turns any HTTP error into {}.
+        A recorder answering 503 while it starts is not one without the
+        setting, and the probe has to be able to tell the two apart.
         """
-        return await self.async_get_config("SyncLocalityConfig")
+        return await self.get(
+            "/cgi-bin/configManager.cgi?action=getConfig&name=SyncLocalityConfig"
+        )
 
     async def async_set_h265_auto_switch(self, enabled: bool) -> dict:
         """Turn a recorder's H.265 Auto Switch on or off, that field alone.

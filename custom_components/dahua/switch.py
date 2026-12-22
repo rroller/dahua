@@ -80,6 +80,49 @@ def _alarm_output_reporter(coordinators: list):
     return min(answering, key=lambda c: c.get_channel())
 
 
+CHANNEL_TITLE_FIELD = "ChannelTitle.EncodeBlend"
+
+
+def _channels_with_a_title_overlay(coordinators) -> list:
+    """The channels whose title overlay can be shown or hidden, lowest first.
+
+    The same question the per-channel switch is gated on, so the switch for
+    all of them can never write to a channel that has no switch of its own.
+    `getattr` because most doubles in the suite model only the capability
+    their own test is about.
+    """
+    return sorted(
+        (
+            c
+            for c in coordinators
+            if getattr(c, "supports_video_widget_overlay", None)
+            and c.supports_video_widget_overlay(CHANNEL_TITLE_FIELD)
+        ),
+        key=lambda c: c.get_channel(),
+    )
+
+
+def _all_titles_reporter(coordinators: list):
+    """The one coordinator that should carry the switch for every channel's title.
+
+    Only a recorder gets one. A camera is a single channel with a switch of
+    its own already, and a second switch beside it that does the same thing
+    would be two names for one setting. `uses_separate_host_device` is the
+    rule that decides whether the box has a device page of its own, which is
+    where this switch lives, so it is the rule that decides this too.
+
+    The lowest channel with the overlay carries it, as for the cloud switch
+    and the relays. Returns None when there is nothing to carry.
+    """
+    answering = [
+        c
+        for c in _channels_with_a_title_overlay(coordinators)
+        if getattr(c, "uses_separate_host_device", None)
+        and c.uses_separate_host_device()
+    ]
+    return answering[0] if answering else None
+
+
 def _h265_auto_switch_reporter(coordinators: list):
     """The one coordinator that should carry a recorder's H.265 Auto Switch.
 
@@ -125,6 +168,7 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
     h265_auto_switch_reporter = _h265_auto_switch_reporter(
         list(entry_coordinators(entry).values())
     )
+    all_titles_reporter = _all_titles_reporter(list(entry_coordinators(entry).values()))
 
     async def build(coordinator):
         """Which switches this channel warrants, as the device answers today.
@@ -136,7 +180,8 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
         """
         # I think most cameras have a motion sensor so we'll blindly add a switch for it.
         # Not an indoor monitor without a camera: there is no picture to detect motion in.
-        nonlocal cloud_reporter, alarm_output_reporter, h265_auto_switch_reporter
+        nonlocal cloud_reporter, alarm_output_reporter
+        nonlocal all_titles_reporter, h265_auto_switch_reporter
         if alarm_output_reporter is None and coordinator.supports_alarm_output():
             # A relay that turned up on a later poll, the same way the cloud
             # switch below is allowed to.
@@ -252,6 +297,14 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
             devices.append(DahuaChannelTitleOverlaySwitch(coordinator, entry))
         if coordinator.supports_video_widget_overlay("CustomTitle[1].EncodeBlend"):
             devices.append(DahuaCustomTitleOverlaySwitch(coordinator, entry))
+        # One switch on the recorder for every channel's title at once. Chosen
+        # here as well as at setup, so a recorder whose VideoWidget read timed
+        # out gets it when a channel finally answers, the way the cloud switch
+        # does. `_filed_under` puts it on the recorder's own device page.
+        if all_titles_reporter is None:
+            all_titles_reporter = _all_titles_reporter([coordinator])
+        if all_titles_reporter is coordinator:
+            devices.append(DahuaAllChannelTitlesOverlaySwitch(coordinator, entry))
         return devices
 
     await async_add_and_keep_watching(
@@ -1098,6 +1151,124 @@ class DahuaChannelTitleOverlaySwitch(DahuaOverlayVisibilitySwitch):
 
     _attr_translation_key = "channel_title_overlay"
     _field = "ChannelTitle.EncodeBlend"
+
+
+class DahuaAllChannelTitlesOverlaySwitch(DahuaHostEntity, SwitchEntity):
+    """The channel title overlay on every channel of a recorder, as one switch.
+
+    Each channel already has a switch for its own title. A recorder with
+    sixteen cameras has sixteen of them, and hiding the title everywhere meant
+    sixteen switches or an automation listing them. This one writes the same
+    field (VideoWidget[ch].ChannelTitle.EncodeBlend) to every channel that has
+    a switch of its own, and to no other.
+
+    **On means at least one channel is showing its title.** Off is the state
+    worth being sure of: it says no channel that answered is showing one.
+    Turning it off hides the title everywhere and turning it on shows it
+    everywhere, so one press from a mixed state is enough either way. A
+    channel the poll has no value for is left out of the reading rather than
+    counted as hidden, as the per-channel switch does.
+
+    A host entity: it belongs to the recorder, not to the camera that happens
+    to carry it. See `_all_titles_reporter`.
+    """
+
+    _attr_translation_key = "channel_title_overlay_all"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def _channels(self) -> list:
+        """The channels this switch reads and writes, as the entry holds them now."""
+        return _channels_with_a_title_overlay(
+            entry_coordinators(self.config_entry).values()
+        )
+
+    def _states(self) -> list:
+        """What each channel last reported, without the ones that reported nothing."""
+        return [
+            state
+            for state in (
+                c.is_video_widget_overlay_on(CHANNEL_TITLE_FIELD)
+                for c in self._channels()
+            )
+            if state is not None
+        ]
+
+    @property
+    def unique_id(self):
+        """Per device rather than per channel, as for the relays.
+
+        The device's serial, not `get_serial_number()`, which appends the
+        channel: the switch must keep its identity when a different channel
+        comes to carry it.
+        """
+        return (
+            self._coordinator.get_device_serial_number() + "_channel_title_overlay_all"
+        )
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self._states())
+
+    @property
+    def is_on(self):
+        states = self._states()
+        return any(states) if states else None
+
+    async def async_added_to_hass(self) -> None:
+        """Follow every channel, not only the one that carries the switch.
+
+        A coordinator entity is written when its own coordinator polls. This
+        one reads all of them, so without these it would go on showing a title
+        as visible until the carrying channel's next poll, after another
+        channel's switch had hidden it.
+
+        Every channel of the entry, whether or not it has a title overlay yet.
+        One whose VideoWidget read failed at setup can answer on a later poll,
+        and from then on it counts in `is_on`. Asking `_channels()` here would
+        leave that change unwritten until some other channel polled. What is
+        read and written is still decided by `_channels()`.
+        """
+        await super().async_added_to_hass()
+        for coordinator in entry_coordinators(self.config_entry).values():
+            if coordinator is not self._coordinator:
+                self.async_on_remove(
+                    coordinator.async_add_listener(self._handle_coordinator_update)
+                )
+
+    async def async_turn_on(self, **kwargs):  # pylint: disable=unused-argument
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs):  # pylint: disable=unused-argument
+        await self._set(False)
+
+    async def _set(self, enabled: bool) -> None:
+        """Write every channel, one at a time, and say which ones refused.
+
+        One at a time because these devices are intolerant of concurrent
+        requests, the reason for `PARALLEL_UPDATES` above. A channel that
+        refuses does not stop the rest: a recorder with one empty slot would
+        otherwise leave every channel after it untouched. The refusals are
+        reported together at the end, by the channel number the device prints.
+        """
+        refused = []
+        channels = self._channels()
+        for coordinator in channels:
+            try:
+                await coordinator.async_set_video_widget_overlay(
+                    CHANNEL_TITLE_FIELD, enabled
+                )
+            except Exception:  # pylint: disable=broad-except
+                refused.append(coordinator.get_channel_number())
+        for coordinator in channels:
+            await coordinator.async_request_refresh()
+        if refused:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="channel_title_overlay_all_refused",
+                translation_placeholders={
+                    "channels": ", ".join(str(number) for number in refused)
+                },
+            )
 
 
 class DahuaCustomTitleOverlaySwitch(DahuaOverlayVisibilitySwitch):
