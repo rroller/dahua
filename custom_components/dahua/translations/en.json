@@ -567,6 +567,9 @@
             "channel_title_overlay": {
                 "name": "Channel Title Overlay"
             },
+            "channel_title_overlay_all": {
+                "name": "Channel Title Overlay, All Channels"
+            },
             "custom_title_overlay": {
                 "name": "Custom Title Overlay"
             },
@@ -587,6 +590,9 @@
         }
     },
     "exceptions": {
+        "channel_title_overlay_all_refused": {
+            "message": "Could not change the channel title overlay on channel {channels}. The other channels were changed."
+        },
         "profile_schedule_requires_schedule_mode": {
             "message": "Requires Schedule mode"
         },
