@@ -290,6 +290,18 @@ def _stored_level(coordinator, row: str, bank: str | None, otherwise: int):
     return otherwise if held in (None, "") else held
 
 
+def _active_profile(coordinator) -> tuple:
+    """Which profile the camera was last known to be on.
+
+    Whether it switches between Day and Night by itself is part of the answer:
+    a camera that starts to can go on naming the same profile.
+    """
+    return (
+        coordinator.get_profile_mode(),
+        getattr(coordinator, "_profile_switches_by_itself", False),
+    )
+
+
 async def _async_write_v2_rows(
     coordinator, mode: str, brightness: int, level_given: bool, known_row
 ) -> list:
@@ -304,6 +316,7 @@ async def _async_write_v2_rows(
 
     `known_row` is the row held before anything was written. The reply that
     checked the v1 write may have left it out, and it is still the one to write.
+    The caller has made sure the camera is still on the profile it belongs to.
     """
     channel = coordinator.get_channel()
     rows = [
@@ -342,6 +355,22 @@ def _rows_after_write(coordinator, rows: list, mode: str) -> str | None:
     if wrong is not None:
         return wrong
     return mode if all(held) else None
+
+
+def _active_rows_hold(coordinator, mode: str) -> bool:
+    """Whether every row the camera may be using now reports `mode`.
+
+    For a camera that changed profile under a write. The rows written may agree
+    and not be the ones in use any more, or not all of them.
+    """
+    row = coordinator.get_infrared_v2_row()
+    if row is None:
+        return (
+            infrared_has_usable_row(coordinator)
+            and coordinator.get_infrared_mode() == mode
+        )
+    rows = [row, *coordinator.get_infrared_other_v2_rows()]
+    return _rows_after_write(coordinator, rows, mode) == mode
 
 
 def forget_refused_infrared_writes(coordinator=None) -> None:
@@ -440,6 +469,7 @@ async def async_write_infrared_mode(
     # Held from before the first write, because the reply that checks one can
     # leave the row out.
     known_row = coordinator.get_infrared_v2_row()
+    known_profile = _active_profile(coordinator)
     mode_was_known = bool(coordinator.get_infrared_mode())
     last = None
     reported = None
@@ -448,6 +478,20 @@ async def async_write_infrared_mode(
         # there is, so a refusal here really does end the control.
         instead = untried[position + 1] if position + 1 < len(untried) else None
         rows = []
+        written_on = _active_profile(coordinator)
+        if (
+            path == refusals.INFRARED_V2
+            and written_on != known_profile
+            and coordinator.get_infrared_v2_row() is None
+        ):
+            # Not a reply that left the row out: the camera has moved to a
+            # profile with no infrared row, and `known_row` is in the one it
+            # left. Asked here so that a poll during a refused write counts too.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="infrared_profile_changed",
+                translation_placeholders={"device": device, "wanted": mode},
+            )
         try:
             if path == refusals.INFRARED_V2:
                 rows = await _async_write_v2_rows(
@@ -539,6 +583,21 @@ async def async_write_infrared_mode(
                     "wanted": mode,
                     "scheme": holding,
                 },
+            )
+
+        moved = _active_profile(coordinator) != written_on
+        if moved and instead is not None:
+            # What was read is another profile's row, which says nothing about
+            # the write, for or against. Nothing is learnt, and the next path is
+            # tried on the profile the camera is on now.
+            continue
+        if moved:
+            if _active_rows_hold(coordinator, mode):
+                return
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="infrared_profile_changed",
+                translation_placeholders={"device": device, "wanted": mode},
             )
 
         if not missing and (not reported or reported == mode):

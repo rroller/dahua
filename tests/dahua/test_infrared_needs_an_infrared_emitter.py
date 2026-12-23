@@ -20,6 +20,7 @@ from datetime import timedelta
 import logging
 from types import SimpleNamespace
 
+from aiohttp import ClientResponseError
 import pytest
 
 from homeassistant.components.light import ColorMode
@@ -1226,3 +1227,182 @@ async def test_a_switching_camera_with_no_banked_row_keeps_the_v1_table(hass):
         refusals.INFRARED_V1,
         refusals.INFRARED_V2,
     ]
+
+
+# The camera moving to another profile between a write and the reply that checks it.
+
+
+_ON_PROFILE = "table.VideoInMode[0].Config[0]"
+
+
+class _MovingClient(_FakeDeviceClient):
+    """v1 drives nothing, and the camera changes profile on the first write."""
+
+    moves_to = None
+    v2_fails_after = False
+    v1_refuses = False
+    on_refusal = None
+    v2_ignores = False
+
+    async def async_set_lighting_v1_mode(self, *args, **kwargs):
+        await super().async_set_lighting_v1_mode(*args, **kwargs)
+        self._move()
+        if self.v1_refuses:
+            # Another poll finishing while the refused write is in flight.
+            await self.on_refusal()
+            raise ClientResponseError(None, (), status=403)
+
+    async def async_set_lighting_v2_mode(self, *args, **kwargs):
+        before = dict(self.lighting_v2)
+        await super().async_set_lighting_v2_mode(*args, **kwargs)
+        if self.v2_ignores:
+            self.lighting_v2 = before
+        self._move()
+
+    def _move(self):
+        if self.moves_to is not None:
+            self.video_in_mode = dict(self.moves_to)
+
+    async def async_get_lighting_v2(self):
+        if self.v2_fails_after and (self.v1_writes or self.v2_writes):
+            raise TimeoutError
+        return await super().async_get_lighting_v2()
+
+
+async def _on_profile_one(hass, profile_zero, *, starts=None, zero_mode="Auto"):
+    """A camera on profile 1, which has infrared, and the light in profile 0."""
+    rows = _row({}, 0, profile_zero, banks=("MiddleLight",), profile=0)
+    _row(rows, 0, "InfraredLight", banks=("MiddleLight",), profile=1)
+    rows["table.Lighting_V2[0][0][0].Mode"] = zero_mode
+    rows["table.Lighting_V2[0][1][0].Mode"] = "Auto"
+    client = _MovingClient(
+        "DH-IPC-HDW3549H-AS-PV",
+        lighting_v1=_v1_lighting_row(profile=0) | _v1_lighting_row(profile=1),
+        lighting_v2=rows,
+        video_in_mode=starts or {_ON_PROFILE: "1"},
+    )
+    coordinator = _real_coordinator(hass, client)
+    await coordinator.async_refresh()
+    client.on_refusal = coordinator.async_refresh
+    return client, coordinator, _entities(coordinator)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [{}, {"v2_fails_after": True}, {"v1_refuses": True}],
+    ids=["a fresh readback", "a failed readback", "a poll during a refused write"],
+)
+async def test_a_switch_to_a_profile_without_infrared_stops_the_fallback(hass, setting):
+    """The row held from before the write is for a reply that left it out, and
+    not for a camera that is no longer on its profile."""
+    client, coordinator, (_light, select, _camera) = await _on_profile_one(
+        hass, "WhiteLight"
+    )
+    client.moves_to = {_ON_PROFILE: "0"}
+    for name, value in setting.items():
+        setattr(client, name, value)
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await select.async_select_option("manual")
+
+    assert caught.value.translation_key == "infrared_profile_changed"
+    assert [write[3] for write in client.v1_writes] == ["1"]
+    assert client.v2_writes == []
+    assert client.lighting_v2["table.Lighting_V2[0][1][0].Mode"] == "Auto"
+    assert refusals.is_refused(coordinator, refusals.INFRARED_V1) is (
+        "v1_refuses" in setting
+    )
+
+
+@pytest.mark.parametrize("zero_mode", ["Auto", "Manual"])
+async def test_a_switch_to_a_profile_with_infrared_writes_that_one(hass, zero_mode):
+    """Its row says nothing about the write to the other profile: v1 is neither
+    condemned because it disagrees nor believed because it agrees."""
+    client, coordinator, (light, _select, _camera) = await _on_profile_one(
+        hass, "InfraredLight", zero_mode=zero_mode
+    )
+    client.moves_to = {_ON_PROFILE: "0"}
+
+    await light.async_turn_on(brightness=153)
+
+    assert client.v2_writes == [(0, "Manual", 60, "0", 0, "MiddleLight")]
+    assert client.lighting_v2["table.Lighting_V2[0][0][0].Mode"] == "Manual"
+    assert client.lighting_v2["table.Lighting_V2[0][1][0].Mode"] == "Auto"
+    assert not refusals.is_refused(coordinator, refusals.INFRARED_V1)
+
+
+@pytest.mark.parametrize("v2_fails_after", [False, True])
+async def test_a_switch_during_the_last_path_is_said_to_be_one(hass, v2_fails_after):
+    """Not that the camera ignored the write, which is another profile's row."""
+    client, coordinator, (_light, select, _camera) = await _on_profile_one(
+        hass, "InfraredLight"
+    )
+    refusals.remember(coordinator, refusals.INFRARED_V1, "refused")
+    client.moves_to = {_ON_PROFILE: "0"}
+    client.v2_fails_after = v2_fails_after
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await select.async_select_option("manual")
+
+    assert caught.value.translation_key == "infrared_profile_changed"
+    assert [write[3] for write in client.v2_writes] == ["1"]
+    assert not refusals.is_refused(coordinator, refusals.INFRARED_V2)
+
+
+async def test_starting_to_switch_day_and_night_is_a_change_of_profile(hass):
+    """The profile named stays 1, and the row to write is no longer only that
+    one: v1 is not condemned, and both profiles are written."""
+    client, coordinator, (_light, select, _camera) = await _on_profile_one(
+        hass, "InfraredLight"
+    )
+    client.moves_to = {"table.VideoInMode[0].Mode": "2", _ON_PROFILE: "1"}
+
+    await select.async_select_option("manual")
+
+    assert coordinator.get_profile_mode() == "1"
+    assert sorted(write[3] for write in client.v2_writes) == ["0", "1"]
+    assert not refusals.is_refused(coordinator, refusals.INFRARED_V1)
+
+
+@pytest.mark.parametrize("zero_mode", ["Auto", "Manual"])
+@pytest.mark.parametrize("moves_to", ["day and night", "a third profile"])
+async def test_a_switch_during_the_last_path_is_judged_on_the_rows_in_use(
+    hass, moves_to, zero_mode
+):
+    """The rows written agree, and the one now in use may never have been."""
+    starts = {"table.VideoInMode[0].Mode": "2", _ON_PROFILE: "0"}
+    if moves_to == "day and night":
+        starts, to = None, starts
+    else:
+        to = {_ON_PROFILE: "2"}
+    client, coordinator, (_light, select, _camera) = await _on_profile_one(
+        hass, "InfraredLight", starts=starts, zero_mode=zero_mode
+    )
+    if moves_to == "a third profile":
+        _row(client.lighting_v2, 0, "InfraredLight", ("MiddleLight",), profile=2)
+        client.lighting_v2["table.Lighting_V2[0][2][0].Mode"] = zero_mode
+        await coordinator.async_refresh()
+    refusals.remember(coordinator, refusals.INFRARED_V1, "refused")
+    client.moves_to = to
+
+    if zero_mode == "Manual":
+        await select.async_select_option("manual")
+        return
+    with pytest.raises(HomeAssistantError) as caught:
+        await select.async_select_option("manual")
+    assert caught.value.translation_key == "infrared_profile_changed"
+
+
+async def test_a_switch_does_not_excuse_a_write_the_new_profile_ignores(hass):
+    """The camera moved under the first write and was still for the second."""
+    client, _coordinator, (_light, select, _camera) = await _on_profile_one(
+        hass, "InfraredLight"
+    )
+    client.moves_to = {_ON_PROFILE: "0"}
+    client.v2_ignores = True
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await select.async_select_option("manual")
+
+    assert caught.value.translation_key == "infrared_write_ignored"
+    assert [write[3] for write in client.v2_writes] == ["0"]

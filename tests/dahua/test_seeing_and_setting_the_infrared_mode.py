@@ -65,6 +65,9 @@ class _Coordinator:
         """CoordinatorEntity.available reads it, and the select now builds on that."""
         return "192.168.0.213"
 
+    def get_profile_mode(self):
+        return "0"
+
     def get_infrared_profile(self):
         return "0"
 
