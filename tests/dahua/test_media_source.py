@@ -220,6 +220,9 @@ def _patch_stream(monkeypatch):
         def add_provider(self, fmt, timeout=None):
             captured["provider"] = (fmt, timeout)
 
+        def set_update_callback(self, update_callback):
+            captured["told_when_it_ends"] = update_callback
+
         def endpoint_url(self, fmt):
             captured["endpoint_fmt"] = fmt
             return "/api/hls/TOKEN/master_playlist.m3u8"
@@ -248,7 +251,9 @@ async def test_resolving_a_clip_plays_the_channel_number_over_hls(monkeypatch):
     assert "channel=5" in captured["url"]
     assert "starttime=2026_10_04_12_00_00" in captured["url"]
     assert "endtime=2026_10_04_13_00_00" in captured["url"]
-    assert captured["provider"] == ("hls", 3600)
+    assert captured["provider"] == ("hls", 120)
+    # What it does when told is in test_a_clip_is_played_once.py.
+    assert callable(captured["told_when_it_ends"])
     assert captured["endpoint_fmt"] == "hls"
     # The master prefix is stripped, the way Reolink's media source does it.
     assert media.url == "/api/hls/TOKEN/playlist.m3u8"
