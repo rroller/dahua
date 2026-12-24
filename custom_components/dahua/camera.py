@@ -1274,7 +1274,9 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         await self._coordinator.client.async_ptz_move(
             self._channel_number, code, speed, duration
         )
-        await self._coordinator.async_refresh()
+        # Not awaited, and not a full refresh: presses run one at a time, so
+        # each one waited for the last one's poll of everything (#1326).
+        self._coordinator.async_read_ptz_position_soon()
 
     async def async_goto_preset_position(self, position: int):
         """Go to a preset, over RPC2 on the models whose CGI refuses it."""
@@ -1283,7 +1285,7 @@ class DahuaCamera(DahuaBaseEntity, Camera):
             await self._coordinator.client.async_goto_preset_rpc2(1, position)
         else:
             await self._coordinator.client.async_goto_preset_position(channel, position)
-        await self._coordinator.async_refresh()
+        await self._coordinator.async_read_ptz_position()
 
     async def async_set_video_in_day_night_mode(self, config_type: str, mode: str):
         """Handles the service call from SERVICE_SET_DAY_NIGHT_MODE to set the day/night color mode"""

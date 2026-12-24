@@ -74,6 +74,7 @@ class _Coordinator:
     def __init__(self, model="IPC-HDW1234", vto_client=None, profile_is_writable=True):
         self.client = _Client()
         self.refreshed = 0
+        self.position_reads = []
         self.last_update_success = True
         self.model = model
         self.profile_is_writable = profile_is_writable
@@ -191,6 +192,12 @@ class _Coordinator:
     async def async_refresh(self):
         self.refreshed += 1
 
+    async def async_read_ptz_position(self):
+        self.position_reads.append("now")
+
+    def async_read_ptz_position_soon(self):
+        self.position_reads.append("soon")
+
 
 def _camera(coordinator=None, **kwargs):
     """Only what the service methods read. `Camera.__init__` is not run: it wants
@@ -307,6 +314,9 @@ async def test_ptz_move_uses_the_channel_number_not_the_index():
     assert name == "async_ptz_move"
     assert args[0] == NUMBER, "PTZ was sent the logical channel"
     assert args == (NUMBER, PTZ_MOVE_CODES["up"], 5, 0.4)
+    # A full refresh here is what queued the presses of #1326.
+    assert camera._coordinator.refreshed == 0
+    assert camera._coordinator.position_reads == ["soon"]
 
 
 async def test_every_direction_has_a_code():
@@ -330,7 +340,8 @@ async def test_going_to_a_preset_uses_the_channel_number():
         (NUMBER, 4),
         {},
     )
-    assert camera._coordinator.refreshed == 1
+    assert camera._coordinator.refreshed == 0
+    assert camera._coordinator.position_reads == ["now"]
 
 
 async def test_the_SDT4E425_goes_over_rpc2_on_channel_one():

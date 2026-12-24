@@ -67,7 +67,7 @@ async def _preset_select(monkeypatch, *, model="DH-H4C", presets=None, error=Non
     coordinator = _setup_coordinator(RuntimeError("400"))
     coordinator.get_model = lambda: model
     coordinator.data = {}
-    coordinator.async_refresh = AsyncMock()
+    coordinator.async_read_ptz_position = AsyncMock()
     coordinator.client.async_get_ptz_preset_ids = AsyncMock(
         return_value=presets, side_effect=error
     )
@@ -153,7 +153,7 @@ async def test_the_service_takes_the_same_route(model, over_rpc2):
         client=client,
         get_model=lambda: model,
         get_serial_number=lambda: "SER1",
-        async_refresh=AsyncMock(),
+        async_read_ptz_position=AsyncMock(),
     )
     camera._channel_number = 3
 
