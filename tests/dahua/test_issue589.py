@@ -249,7 +249,7 @@ async def test_sdt4e425_select_uses_real_preset_ids(monkeypatch):
     )
     coordinator = SimpleNamespace(
         client=SimpleNamespace(async_goto_preset_rpc2=AsyncMock()),
-        async_refresh=AsyncMock(),
+        async_read_ptz_position=AsyncMock(),
         get_device_name=lambda: "Camera",
         get_serial_number=lambda: "SERIAL",
     )
@@ -268,4 +268,4 @@ async def test_sdt4e425_select_uses_real_preset_ids(monkeypatch):
     await entity.async_select_option("3")
 
     coordinator.client.async_goto_preset_rpc2.assert_awaited_once_with(1, 3)
-    coordinator.async_refresh.assert_awaited_once()
+    coordinator.async_read_ptz_position.assert_awaited_once()

@@ -26,11 +26,12 @@ from aiohttp import ClientError, ClientResponseError, ClientSession
 from homeassistant.components.tag import async_scan_tag
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from . import dahua_utils
@@ -183,6 +184,10 @@ def probe_failure_is_temporary(exception) -> bool:
 # that failed was different on every run, so an answer that exists turns up
 # within a couple of attempts or the device is genuinely mute.
 MAX_CAPABILITY_RETRIES = 3
+
+# How long after the last movement command the position is read (#1326). Long
+# enough that a run of presses costs one read rather than one each.
+PTZ_POSITION_DELAY_SECONDS = 2
 
 # One card per device, naming the channels whose main stream a browser cannot
 # be given.
@@ -1425,6 +1430,11 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # class for the object.__new__ tests.
     retired: bool = False
 
+    # The read of the PTZ position that is waiting for the presses to stop, and
+    # how many such reads have been taken. On the class for the same tests.
+    _ptz_position_timer: CALLBACK_TYPE | None = None
+    _ptz_position_reads: int = 0
+
     # The recorder's disks (#745), on the class for the same reason: the poll and
     # the disk sensors read them, and the many object.__new__ tests do not set
     # them. Only ever reassigned, never mutated in place, so one shared default
@@ -2141,6 +2151,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def async_stop(self, event: Any = None):
         """Stop anything we need to stop"""
+        self._cancel_ptz_position_timer()
         await _release_host_stream(self)
         if self._vto_task is not None:
             task = self._vto_task
@@ -2205,6 +2216,63 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 interval.total_seconds(),
             )
             self.update_interval = interval
+
+    def _reads_ptz_position(self) -> bool:
+        """Whether this device reports its position and a select shows it."""
+        return self._supports_ptz_position and self._wanted_by(SELECT)
+
+    @callback
+    def _cancel_ptz_position_timer(self) -> None:
+        if self._ptz_position_timer is not None:
+            self._ptz_position_timer()
+            self._ptz_position_timer = None
+
+    async def async_read_ptz_position(self) -> None:
+        """Ask which preset the camera is at, and nothing else (#1326).
+
+        A movement command changes one thing the poll holds. A full refresh
+        after it was a poll of everything, and an expensive one, because a CGI
+        write also forgets every shared read of the device: 8 seconds on the
+        reporter's cameras, which the press waited for and every later press
+        queued behind.
+
+        Never raises. The camera has already moved, so a refused read must not
+        report the command as failed; the next poll asks again.
+        """
+        self._cancel_ptz_position_timer()
+        if self.retired or not self._reads_ptz_position():
+            return
+        try:
+            position = await self.client.async_get_ptz_position(fresh=True)
+        except Exception as exception:  # pylint: disable=broad-except
+            _LOGGER.debug("Could not get preset position", exc_info=exception)
+            return
+        self._ptz_position_reads += 1
+        # An answer with no preset in it reads as "0", as it does in the poll.
+        self.data = {**(self.data or {}), "status.PresetID": "0", **position}
+        self._preset_position = self.data["status.PresetID"] or "0"
+        self.async_update_listeners()
+
+    @callback
+    def async_read_ptz_position_soon(self) -> None:
+        """Read the position once the movement commands have stopped.
+
+        Each command puts the read off again, so holding a direction down on a
+        dashboard costs one request at the end of it.
+        """
+        self._cancel_ptz_position_timer()
+        if self.retired or not self._reads_ptz_position():
+            return
+
+        async def _read(_now) -> None:
+            self._ptz_position_timer = None
+            await self.async_read_ptz_position()
+
+        self._ptz_position_timer = async_call_later(
+            self.hass,
+            PTZ_POSITION_DELAY_SECONDS,
+            HassJob(_read, "dahua ptz position", cancel_on_shutdown=True),
+        )
 
     def _wanted_by(self, *platforms: str) -> bool:
         """Whether anything that reads this answer is actually loaded.
@@ -4332,6 +4400,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             # The profile mode above has to be read first because the lighting
             # call below needs it. The PTZ position does not, so it joins the
             # fan-out rather than costing an extra round trip ahead of it.
+            ptz_position_reads = self._ptz_position_reads
+
             async def _ptz_position():
                 try:
                     return await self.client.async_get_ptz_position()
@@ -4389,7 +4459,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 coros.append(
                     asyncio.ensure_future(self._async_fetch_video_in_options())
                 )
-            if self._supports_ptz_position and self._wanted_by(SELECT):
+            if self._reads_ptz_position():
                 coros.append(asyncio.ensure_future(_ptz_position()))
             if (
                 self.supports_infrared_light() and self._wanted_by(LIGHT)
@@ -4615,6 +4685,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                     )
 
             if self._supports_ptz_position:
+                if self._ptz_position_reads != ptz_position_reads:
+                    # A press was answered while this poll was running, and its
+                    # read is the newer of the two.
+                    data["status.PresetID"] = self._preset_position
                 self._preset_position = data.get("status.PresetID", "0") or "0"
 
             # Only if it was not already fetched above: on a camera that both

@@ -4499,9 +4499,11 @@ class DahuaClient:
         params = await self._async_rpc2_value("StorageDeviceManager.getDeviceInfos")
         return parse_storage_device_details(params)
 
-    async def async_get_ptz_position(self) -> dict:
+    async def async_get_ptz_position(self, fresh: bool = False) -> dict:
         """
-        Gets the status of PTZ Example output:
+        Gets the status of PTZ, from the device rather than the shared read
+        when `fresh`: a preset sent over RPC2 does not clear that read, so
+        what it holds can predate the press. Example output:
         status.Action=Preset
         status.MoveStatus=Idle
         status.PTS=0
@@ -4514,6 +4516,8 @@ class DahuaClient:
         status.ZoomStatus=Idle
         """
         url = "/cgi-bin/ptz.cgi?action=getStatus"
+        if fresh:
+            _HOST_CACHE.pop((self._device, self._username, url), None)
         return await self.get(url)
 
     async def async_get_ptz_presets(self, channel: int) -> dict:

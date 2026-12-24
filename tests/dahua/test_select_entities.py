@@ -161,6 +161,9 @@ class _Coordinator:
     async def async_refresh(self):
         self.refreshed += 1
 
+    async def async_read_ptz_position(self):
+        self.position_reads = getattr(self, "position_reads", 0) + 1
+
 
 def _select(cls, coordinator, **attrs):
     entity = object.__new__(cls)
@@ -305,6 +308,7 @@ async def test_choosing_a_preset_on_the_rpc2_firmware_uses_rpc2():
     await s.async_select_option("4")
 
     assert c.client.calls == [("async_goto_preset_rpc2", 1, 4)]
+    assert (c.position_reads, c.refreshed) == (1, 0)
 
 
 # --- the day/night mode -------------------------------------------------------

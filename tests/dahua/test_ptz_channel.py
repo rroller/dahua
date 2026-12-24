@@ -36,7 +36,7 @@ class _FakeCoordinator:
     def get_model(self):
         return self._model
 
-    async def async_refresh(self):
+    async def async_read_ptz_position(self):
         return None
 
 

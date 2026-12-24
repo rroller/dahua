@@ -585,7 +585,7 @@ class DahuaCameraPresetPositionSelect(DahuaBaseEntity, SelectEntity):
             await self._coordinator.client.async_goto_preset_position(
                 channel, int(option)
             )
-        await self._coordinator.async_refresh()
+        await self._coordinator.async_read_ptz_position()
 
     @property
     def unique_id(self):
