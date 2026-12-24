@@ -9,7 +9,10 @@ go2rtc still has to be given the note, or the doorbell shows a call in progress
 for as long as somebody watches (#595). So both halves are asserted here.
 """
 
-from types import SimpleNamespace
+import asyncio
+import sys
+import threading
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from homeassistant.components import camera as ha_camera
@@ -18,6 +21,7 @@ from homeassistant.components.stream.core import (
     STREAM_SETTINGS_NON_LL_HLS,
     Orientation,
 )
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.dahua import DahuaDataUpdateCoordinator
 from custom_components.dahua.camera import DahuaCamera
@@ -66,6 +70,7 @@ def streams(hass, monkeypatch):
     )
 
     async def _settings(_hass, _entity_id):
+        await asyncio.sleep(0)  # the real one reads storage, so others may run
         return settings
 
     # Patched where the base method looks it up: Home Assistant 2026.12 moved
@@ -106,17 +111,89 @@ async def test_the_player_is_not_given_the_note_and_go2rtc_is(hass, streams, opt
 
 
 @pytest.mark.parametrize("options", [{}, {"backchannel_stream": "main"}])
-async def test_a_stream_that_never_had_the_note_is_left_alone(
-    hass, streams, monkeypatch, options
-):
-    touched = []
-    monkeypatch.setattr(Stream, "update_source", lambda *args: touched.append(args))
+async def test_a_stream_that_never_had_the_note_is_unchanged(hass, streams, options):
     camera = _camera(hass, **options)
 
     stream = await camera.async_create_stream()
 
     assert stream.source == ADDRESS % 0 == await camera.stream_source()
-    assert touched == []
+
+
+async def test_go2rtc_asking_at_the_same_moment_still_gets_the_note(hass, streams):
+    """A dashboard can start both at once, and only the player loses the note."""
+    camera = _camera(hass, disable_backchannel=True)
+    seen = []
+
+    async def _go2rtc():
+        for _ in range(5):
+            seen.append(await camera.stream_source())
+            await asyncio.sleep(0)
+
+    stream, _ = await asyncio.gather(camera.async_create_stream(), _go2rtc())
+
+    assert stream.source == ADDRESS % 0
+    assert set(seen) == {ADDRESS % 0 + NOTE}
+
+
+async def test_the_note_is_back_after_the_player_could_not_be_built(hass):
+    """The stream integration is not set up here, so building it raises."""
+    camera = _camera(hass, disable_backchannel=True)
+
+    with pytest.raises(HomeAssistantError):
+        await camera.async_create_stream()
+
+    assert await camera.stream_source() == ADDRESS % 0 + NOTE
+
+
+# --- starting and stopping --------------------------------------------------
+
+
+@pytest.fixture
+def worker_runs(monkeypatch):
+    """Home Assistant's worker thread, with the part that opens the camera replaced.
+
+    The stand-in waits to be told to quit, as a live feed does. It ends a second
+    run itself: that is the fault being looked for, and left alone it would hold
+    `stop` for ever rather than fail the test.
+    """
+    runs = []
+
+    def _worker(source, *args, **kwargs):
+        runs.append(str(source))
+        quit_event = next(a for a in args if isinstance(a, threading.Event))
+        if len(runs) > 1:
+            quit_event.set()
+        quit_event.wait(5)
+
+    module = ModuleType("homeassistant.components.stream.worker")
+    module.stream_worker = _worker
+    module.StreamState = lambda *args: SimpleNamespace(discontinuity=lambda: None)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    return runs
+
+
+@pytest.mark.parametrize(
+    "options", [{}, {"backchannel_stream": "sub"}, {"disable_backchannel": True}]
+)
+async def test_one_start_and_stop_opens_the_camera_once(
+    hass, streams, worker_runs, options
+):
+    """Changing the address of a finished stream asks it to restart.
+
+    On Home Assistant 2026.9 that request outlives the first start, so `stop`
+    opened the camera a second time and waited on it (the review of #1329).
+    """
+    camera = _camera(hass, **options)
+    camera.async_write_ha_state = lambda: None
+    stream = await camera.async_create_stream()
+
+    await stream.start()
+    while not worker_runs:
+        await asyncio.sleep(0.01)
+    await stream.stop()
+    await hass.async_block_till_done()
+
+    assert worker_runs == [ADDRESS % 0]
 
 
 async def test_each_stream_keeps_its_own_address(hass, streams):
@@ -129,15 +206,9 @@ async def test_each_stream_keeps_its_own_address(hass, streams):
     assert await sub.stream_source() == ADDRESS % 1
 
 
-async def test_a_running_stream_is_not_restarted_by_the_next_viewer(
-    hass, streams, monkeypatch
-):
-    """`update_source` restarts a stream that is playing, so once is enough."""
+async def test_the_next_viewer_gets_the_same_stream(hass, streams):
     camera = _camera(hass, disable_backchannel=True)
     first = await camera.async_create_stream()
-    monkeypatch.setattr(
-        Stream, "update_source", lambda *args: pytest.fail("restarted the stream")
-    )
 
     assert await camera.async_create_stream() is first
     assert len(streams) == 1
@@ -145,6 +216,6 @@ async def test_a_running_stream_is_not_restarted_by_the_next_viewer(
 
 async def test_no_stream_is_still_no_stream(hass, streams):
     camera = _camera(hass, disable_backchannel=True)
-    camera._stream_source = None
+    camera._stream_source = camera._player_source = None
 
     assert await camera.async_create_stream() is None

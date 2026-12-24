@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import re
@@ -767,6 +768,12 @@ def _coordinator_max_streams(coordinator) -> int | None:
         return None
 
 
+# Whether the address is being asked for by Home Assistant's own player. A
+# context variable, so go2rtc asking at the same moment, in a task of its own,
+# is still given the note.
+_ASKED_BY_PLAYER = contextvars.ContextVar("dahua_stream_asked_by_player", default=False)
+
+
 def rtsp_stream_source(url: str, disable_backchannel: bool) -> str:
     """The RTSP URL handed to Home Assistant's stream consumers.
 
@@ -1145,11 +1152,13 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         return CameraEntityFeature.STREAM
 
     async def stream_source(self):
-        """Return the RTSP stream source."""
+        """Return the RTSP stream source, with go2rtc's note where it has one."""
+        if _ASKED_BY_PLAYER.get() and self._player_source is not None:
+            return self._player_source
         return self._stream_source
 
     async def async_create_stream(self):
-        """Give Home Assistant's own player the address without go2rtc's note.
+        """Build Home Assistant's own player on the address without the note.
 
         HLS and `camera.record` open the address with FFmpeg, which sends the
         `#backchannel=0` fragment to the device as part of it. A VTO2211G
@@ -1157,18 +1166,17 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         returned (#1327). FFmpeg does not ask for the talk channel, so it has
         no use for the note either.
 
-        Home Assistant builds the stream once and keeps it, and it is not
-        started until somebody asks it for an output, so this changes the
-        address before anything has connected to it.
+        The base method asks `stream_source` for the address, so that is told
+        who is asking. Correcting the finished stream with `update_source`
+        instead asks it to restart: on Home Assistant 2026.9 that request
+        outlives the first start, and `stop` then opens the camera again and
+        never returns.
         """
-        stream = await super().async_create_stream()
-        if (
-            stream is not None
-            and self._player_source is not None
-            and stream.source != self._player_source
-        ):
-            stream.update_source(self._player_source)
-        return stream
+        token = _ASKED_BY_PLAYER.set(True)
+        try:
+            return await super().async_create_stream()
+        finally:
+            _ASKED_BY_PLAYER.reset(token)
 
     @property
     def motion_detection_enabled(self):
