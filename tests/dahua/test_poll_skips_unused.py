@@ -232,6 +232,29 @@ async def test_light_reads_are_skipped_without_the_light_platform():
     assert INFRARED not in calls
 
 
+async def test_a_declared_infrared_emitter_is_read_for_the_mode_select_alone():
+    """The Infrared Mode select reads both tables, so Light being off keeps them.
+
+    Only for a channel whose own table declared the emitter: one that declared
+    only white light has no such select, and is not asked.
+    """
+    for emitter, options, read in (
+        ("InfraredLight", {"light": False}, True),
+        ("InfraredLight", {"light": False, "select": False}, False),
+        ("WhiteLight", {"light": False}, False),
+    ):
+        c = _coordinator(**options)
+        c.data = {
+            "table.Lighting_V2[0][0][0].LightType": emitter,
+            "table.Lighting_V2[0][0][0].MiddleLight[0].Light": "50",
+        }
+
+        await c._async_update_data()
+
+        assert (LIGHTING_V2 in c.client.calls) is read, (emitter, options)
+        assert (INFRARED in c.client.calls) is read, (emitter, options)
+
+
 async def test_image_controls_are_polled_only_when_a_supported_control_has_a_reader():
     c = _coordinator()
     c._video_image_control_fields = frozenset({"Mirror"})

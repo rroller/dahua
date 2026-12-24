@@ -277,8 +277,10 @@ async def test_the_service_without_a_level_still_sends_full_elsewhere():
 
 
 async def test_a_row_that_reports_no_level_takes_the_one_offered():
+    """The bank is there and says nothing. A row without the bank is a stub, and
+    is not written: see test_infrared_needs_an_infrared_emitter.py."""
     device = _IP8M()
-    del device.data[NIGHT + LEVEL]
+    device.data[NIGHT + LEVEL] = ""
     coordinator = _coordinator(device)
 
     await async_write_infrared_mode(coordinator, "Off", 70, level_given=False)
