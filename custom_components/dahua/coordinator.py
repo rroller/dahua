@@ -222,6 +222,10 @@ EVENT_NOTIFY_ENABLE = "table.DisableEventNotify.Enable"
 # DMSS call (#591).
 CLOUD_CONNECTION_ENABLE = "table.VSP_PaaS.Enable"
 
+# The one key the H.265 Auto Switch reads, and the one its probe judges on.
+# Unindexed: one setting for the whole recorder.
+H265_AUTO_SWITCH_ENABLE = "table.SyncLocalityConfig.H265Enable"
+
 # The keys the doorbell chime select reads (#1258), and the first is the one
 # its probe judges on. Unindexed, measured on an AD410: a doorbell has one
 # chime output, and `table.ExternalDoorBell.Type=1` is the whole address.
@@ -1566,6 +1570,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # On the class for the same reason as the line above.
     _supports_cloud_connection: bool = False
 
+    # Whether this recorder reports the key the H.265 Auto Switch reads. On the
+    # class for the same reason as the line above.
+    _supports_h265_auto_switch: bool = False
+
     # Whether this doorbell reports the key the chime select reads (#1258).
     # On the class for the same reason as the line above.
     _supports_doorbell_chime: bool = False
@@ -1697,6 +1705,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         self._supports_disarming_linkage = False
         self._supports_event_notifications = False
         self._supports_cloud_connection = False
+        self._supports_h265_auto_switch = False
         self._supports_doorbell_chime = False
         self._supports_audio_output = False
         self._supports_intelli_tour = False
@@ -2652,6 +2661,39 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         """Whether a cloud table turned up that was missed at setup."""
         already = self._supports_cloud_connection
         return await self._async_probe_cloud_connection() and not already
+
+    async def _async_probe_h265_auto_switch(self) -> bool:
+        """Ask a recorder for its H.265 Auto Switch, and judge on the key.
+
+        Only a recorder adds cameras, so nothing else is asked. The gate is in
+        here rather than at the call so that the retry applies the same one.
+
+        A 400 or a table without the key settles it. A timeout or a 5xx does
+        not: see `probe_failure_is_temporary`.
+        """
+        if not self.is_recorder_host():
+            return False
+        try:
+            table = await self.client.async_get_sync_locality()
+        except PROBE_FAILED as probe_error:
+            self._note_probe_refusal("h265_auto_switch", probe_error)
+            if probe_failure_is_temporary(probe_error):
+                # A status makes `_note_probe_refusal` call it an answer. A 503
+                # is not one, so a later poll asks again (rroller on #1321).
+                self._probe_refusals["h265_auto_switch"]["answered"] = False
+            self._supports_h265_auto_switch = False
+            return False
+        self._note_probe_answered("h265_auto_switch")
+        self._supports_h265_auto_switch = H265_AUTO_SWITCH_ENABLE in table
+        _LOGGER.debug(
+            "Device supports H.265 Auto Switch=%s", self._supports_h265_auto_switch
+        )
+        return self._supports_h265_auto_switch
+
+    async def _async_retry_h265_auto_switch(self) -> bool:
+        """Whether the H.265 Auto Switch turned up that was missed at setup."""
+        already = self._supports_h265_auto_switch
+        return await self._async_probe_h265_auto_switch() and not already
 
     async def _async_probe_doorbell_chime(self) -> bool:
         """Ask a doorbell for its chime table, and judge on the key (#1258).
@@ -3831,7 +3873,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 # off is never asked.
                 if self._wanted_by(SWITCH):
                     await self._async_probe_cloud_connection()
-                    # Per channel, unlike the line above: the tour belongs to
+                    await self._async_probe_h265_auto_switch()
+                    # Per channel, unlike the lines above: the tour belongs to
                     # the channel whose row carries Enable.
                     await self._async_probe_intelli_tour()
 
@@ -4335,6 +4378,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             if self._supports_cloud_connection and self._wanted_by(SWITCH):
                 coros.append(
                     asyncio.ensure_future(self._async_fetch_cloud_connection())
+                )
+            if self._supports_h265_auto_switch and self._wanted_by(SWITCH):
+                coros.append(
+                    asyncio.ensure_future(self._async_fetch_h265_auto_switch())
                 )
             if self._supports_doorbell_chime and self._wanted_by(SELECT):
                 coros.append(asyncio.ensure_future(self._async_fetch_doorbell_chime()))
@@ -6361,6 +6408,28 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             value = (getattr(self, "data", None) or {}).get(CLOUD_CONNECTION_ENABLE)
         return None if value is None else {CLOUD_CONNECTION_ENABLE: value}
 
+    async def _async_fetch_h265_auto_switch(self) -> dict | None:
+        """Poll the H.265 Auto Switch, keeping the one key the switch reads.
+
+        Wrapped for the reason every read here is: the gather has no
+        `return_exceptions`, so one refused read would fail the whole refresh
+        (#1006, #1024). A read that says nothing carries the previous answer,
+        so a momentary refusal does not report the setting as off.
+        """
+        try:
+            table = await self.client.async_get_sync_locality()
+        except Exception as exception:  # pylint: disable=broad-except
+            _LOGGER.debug(
+                "Could not read H.265 Auto Switch on %s",
+                self._address,
+                exc_info=exception,
+            )
+            table = {}
+        value = table.get(H265_AUTO_SWITCH_ENABLE)
+        if value is None:
+            value = (getattr(self, "data", None) or {}).get(H265_AUTO_SWITCH_ENABLE)
+        return None if value is None else {H265_AUTO_SWITCH_ENABLE: value}
+
     async def _async_fetch_doorbell_chime(self) -> dict | None:
         """Poll the doorbell's chime, keeping the two keys the select reads.
 
@@ -7794,6 +7863,15 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     def is_cloud_connection_enabled(self) -> bool:
         """Whether the device's cloud connection is switched on."""
         return str(self.data.get(CLOUD_CONNECTION_ENABLE, "")).lower() == "true"
+
+    def supports_h265_auto_switch(self) -> bool:
+        """Whether this recorder reports the key the H.265 Auto Switch reads."""
+        return self._supports_h265_auto_switch
+
+    def is_h265_auto_switch_enabled(self) -> bool | None:
+        """Whether the recorder sets cameras to H.265, or None if not read yet."""
+        value = (self.data or {}).get(H265_AUTO_SWITCH_ENABLE)
+        return None if value is None else str(value).lower() == "true"
 
     def supports_doorbell_chime(self) -> bool:
         """Whether this doorbell reports the key the chime select reads."""
@@ -9799,6 +9877,7 @@ RETRYABLE_CAPABILITIES = {
     ]: DahuaDataUpdateCoordinator._async_retry_audio_in_denoise,
     "coaxial_control": DahuaDataUpdateCoordinator._async_retry_coaxial_control,
     "cloud_connection": DahuaDataUpdateCoordinator._async_retry_cloud_connection,
+    "h265_auto_switch": DahuaDataUpdateCoordinator._async_retry_h265_auto_switch,
     "doorbell_chime": DahuaDataUpdateCoordinator._async_retry_doorbell_chime,
     "intelli_tour": DahuaDataUpdateCoordinator._async_retry_intelli_tour,
     "cloud_upgrade": DahuaDataUpdateCoordinator._async_retry_cloud_upgrade,

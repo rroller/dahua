@@ -102,6 +102,10 @@ def test_no_two_config_readers_ask_for_the_same_table():
             "/cgi-bin/configManager.cgi?action=getConfig&name=VSP_PaaS",
         ),
         (
+            "async_get_sync_locality",
+            "/cgi-bin/configManager.cgi?action=getConfig&name=SyncLocalityConfig",
+        ),
+        (
             "async_get_storage_device_info",
             "/cgi-bin/storageDevice.cgi?action=getDeviceAllInfo",
         ),

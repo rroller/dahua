@@ -6879,6 +6879,49 @@ class DahuaClient:
             )
             return await self._rpc2_set_config_field("VSP_PaaS.Enable", bool(enabled))
 
+    async def async_get_sync_locality(self) -> dict:
+        """Read what a recorder sets on a camera when the camera is added.
+
+        Unindexed, measured on a DHI-NVR5464-16P-EI:
+
+            table.SyncLocalityConfig.H265Enable=true
+            table.SyncLocalityConfig.LanguageEnable=true
+            table.SyncLocalityConfig.TimeZoneEnable=true
+            table.SyncLocalityConfig.VideoStandardEnable=true
+
+        The first is the one its web page calls "H.265 Auto Switch".
+
+        Strict, unlike `async_get_config`, which turns any HTTP error into {}.
+        A recorder answering 503 while it starts is not one without the
+        setting, and the probe has to be able to tell the two apart.
+        """
+        return await self.get(
+            "/cgi-bin/configManager.cgi?action=getConfig&name=SyncLocalityConfig"
+        )
+
+    async def async_set_h265_auto_switch(self, enabled: bool) -> dict:
+        """Turn a recorder's H.265 Auto Switch on or off, that field alone.
+
+        The other three fields of the table are the language, time zone and
+        video standard, and are none of this switch's business. CGI first, with
+        the same RPC2 fallback as the cloud connection above.
+        """
+        url = f"/cgi-bin/configManager.cgi?action=setConfig&SyncLocalityConfig.H265Enable={str(bool(enabled)).lower()}"
+        try:
+            return await self.get(url, True)
+        except aiohttp.ClientResponseError as cgi_error:
+            if cgi_error.status not in self.CONFIG_CGI_ABSENT:
+                raise
+            _LOGGER.debug(
+                "configManager.cgi answered %s on %s; setting H.265 Auto "
+                "Switch over RPC2",
+                cgi_error.status,
+                self._address,
+            )
+            return await self._rpc2_set_config_field(
+                "SyncLocalityConfig.H265Enable", bool(enabled)
+            )
+
     async def async_get_external_doorbell(self) -> dict:
         """Read the doorbell's chime table (#1258).
 

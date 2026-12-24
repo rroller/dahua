@@ -543,6 +543,9 @@
             "cloud_connection": {
                 "name": "Cloud Connection"
             },
+            "h265_auto_switch": {
+                "name": "H.265 Auto Switch"
+            },
             "intelli_tour": {
                 "name": "AI Tour"
             },
