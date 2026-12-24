@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import re
@@ -767,6 +768,12 @@ def _coordinator_max_streams(coordinator) -> int | None:
         return None
 
 
+# Whether the address is being asked for by Home Assistant's own player. A
+# context variable, so go2rtc asking at the same moment, in a task of its own,
+# is still given the note.
+_ASKED_BY_PLAYER = contextvars.ContextVar("dahua_stream_asked_by_player", default=False)
+
+
 def rtsp_stream_source(url: str, disable_backchannel: bool) -> str:
     """The RTSP URL handed to Home Assistant's stream consumers.
 
@@ -774,6 +781,7 @@ def rtsp_stream_source(url: str, disable_backchannel: bool) -> str:
     for as long as it streams. Doorbells only have one, so while HA watches,
     the doorbell shows a call in progress and the vendor app cannot talk.
     go2rtc reads the #backchannel=0 fragment and leaves the channel alone.
+    FFmpeg does not: see DahuaCamera.async_create_stream.
     """
     if disable_backchannel:
         return url + "#backchannel=0"
@@ -846,6 +854,7 @@ class DahuaCamera(DahuaBaseEntity, Camera):
     # one read by async_camera_image has to have a value without them.
     _media_channel: int | None = None
     _disable_backchannel: bool = False
+    _player_source: str | None = None
 
     @property
     def extra_state_attributes(self):
@@ -917,9 +926,12 @@ class DahuaCamera(DahuaBaseEntity, Camera):
             stream_index,
             _coordinator_max_streams(coordinator),
         )
+        # What the device is asked for, and the same with go2rtc's note on it.
+        self._player_source = coordinator.client.get_rtsp_stream_url(
+            self._channel_number, stream_index
+        )
         self._stream_source = rtsp_stream_source(
-            coordinator.client.get_rtsp_stream_url(self._channel_number, stream_index),
-            disable_backchannel,
+            self._player_source, disable_backchannel
         )
         self._disable_backchannel = disable_backchannel
         self._refresh_talking()
@@ -1140,8 +1152,31 @@ class DahuaCamera(DahuaBaseEntity, Camera):
         return CameraEntityFeature.STREAM
 
     async def stream_source(self):
-        """Return the RTSP stream source."""
+        """Return the RTSP stream source, with go2rtc's note where it has one."""
+        if _ASKED_BY_PLAYER.get() and self._player_source is not None:
+            return self._player_source
         return self._stream_source
+
+    async def async_create_stream(self):
+        """Build Home Assistant's own player on the address without the note.
+
+        HLS and `camera.record` open the address with FFmpeg, which sends the
+        `#backchannel=0` fragment to the device as part of it. A VTO2211G
+        answered 404, so the stream never opened and the recording never
+        returned (#1327). FFmpeg does not ask for the talk channel, so it has
+        no use for the note either.
+
+        The base method asks `stream_source` for the address, so that is told
+        who is asking. Correcting the finished stream with `update_source`
+        instead asks it to restart: on Home Assistant 2026.9 that request
+        outlives the first start, and `stop` then opens the camera again and
+        never returns.
+        """
+        token = _ASKED_BY_PLAYER.set(True)
+        try:
+            return await super().async_create_stream()
+        finally:
+            _ASKED_BY_PLAYER.reset(token)
 
     @property
     def motion_detection_enabled(self):
