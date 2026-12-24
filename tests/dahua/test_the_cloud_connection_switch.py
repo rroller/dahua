@@ -15,10 +15,12 @@ to be gated on the key rather than on the read succeeding:
   names, so this reads only VSP_PaaS.
 * A VTO2000A answers HTTP 500 for VSP_PaaS while `General`, `AccessControl`,
   `T2UServer` and `NAS` answer 200 on the same request with the same
-  credentials. `async_get_config` turns that refusal into `{}`, so a probe
-  written as "did the read raise" would give that doorbell a switch which
-  reads off for ever and writes into a table that is not there. That is #1068
-  one table along.
+  credentials. It must not get a switch which reads off for ever and writes
+  into a table that is not there. That is #1068 one table along.
+
+A 500 is also what a device that is still starting can answer, and one that
+does has to be asked again. So a temporary failure is not an answer, and a
+device that goes on giving one is asked a few times and then left alone.
 
 The value is polled, and the table it comes from carries the device's cloud
 credentials (`SN`, `Key`, `AbHash`, `Username`). Everything in the poll's
@@ -32,6 +34,9 @@ Reintroduced one at a time against the real source:
 | the probe judging on the read not raising | `a_device_without_the_table_gets_no_switch` |
 | the whole table returned from the poll | `the_poll_keeps_only_the_flag` |
 | the registry entry removed | `a_table_that_arrives_late_gates_the_switch` |
+| a 503 filed as an answer | `a_device_that_was_busy_at_setup_is_asked_again` |
+| an HTTP error read as an empty table | `a_device_that_was_busy_at_setup_is_asked_again` |
+| a definite refusal asked again | `a_definite_no_is_not_asked_again` |
 | the write sending the table back | `the_write_addresses_one_field` |
 | one switch per channel instead of per device | `one_switch_for_the_whole_recorder` |
 """
@@ -66,7 +71,7 @@ CLOUD_TABLE = {
 }
 CLOUD_ON = dict(CLOUD_TABLE, **{"table.VSP_PaaS.Enable": "true"})
 
-# What a VTO2000A answers: the 500 arrives through async_get_config as {}.
+# A 200 with nothing in it, which is how some firmware says it has no table.
 NO_TABLE: dict = {}
 
 
@@ -134,8 +139,8 @@ def discoveries(monkeypatch):
 
 
 async def test_a_device_without_the_table_gets_no_switch():
-    """The VTO2000A. Its 500 reaches the probe as `{}`, so the only thing that
-    can tell the two apart is whether the key is in the answer."""
+    """An empty answer is a 200 all the same, so the only thing that can tell
+    the two apart is whether the key is in it."""
     coordinator = _coordinator(cloud=(NO_TABLE,))
 
     assert await coordinator._async_probe_cloud_connection() is False
@@ -193,6 +198,70 @@ async def test_a_table_that_arrives_late_gates_the_switch(discoveries):
 
     assert coordinator.supports_cloud_connection() is True
     assert discoveries, "the platform is never told, so no switch is created"
+
+
+def _through_the_real_client(*answers):
+    """The coordinator over a real `DahuaClient`, with only its `get` replaced.
+
+    What an HTTP error becomes on the way up is decided in the client, so a
+    double standing in for the reader cannot show it.
+    """
+    from custom_components.dahua.client import DahuaClient
+
+    coordinator = _coordinator()
+    client = object.__new__(DahuaClient)
+    left, asked = list(answers), []
+
+    async def get(url, verify_ok=False):
+        asked.append(url)
+        answer = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(answer, int):
+            raise ClientResponseError(None, None, status=answer)
+        return dict(answer)
+
+    client.get = get
+    coordinator.client = client
+    return coordinator, asked
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504, 408, 429])
+async def test_a_device_that_was_busy_at_setup_is_asked_again(discoveries, status):
+    """Found while answering rroller's review of #1321, one table along."""
+    coordinator, asked = _through_the_real_client(status, CLOUD_TABLE)
+
+    assert await coordinator._async_probe_cloud_connection() is False
+    await coordinator._async_retry_unanswered_capabilities()
+
+    assert len(asked) == 2
+    assert coordinator.supports_cloud_connection() is True
+    assert discoveries, "the platform is never told, so no switch is created"
+
+
+@pytest.mark.parametrize(
+    "answer", [400, 403, 404, 501, NO_TABLE, {"table.VSP_PaaS.Online": "false"}]
+)
+async def test_a_definite_no_is_not_asked_again(discoveries, answer):
+    """The good table behind it is there to be found if it is."""
+    coordinator, asked = _through_the_real_client(answer, CLOUD_TABLE)
+
+    assert await coordinator._async_probe_cloud_connection() is False
+    await coordinator._async_retry_unanswered_capabilities()
+
+    assert len(asked) == 1
+    assert coordinator.supports_cloud_connection() is False
+
+
+async def test_a_doorbell_that_always_answers_500_is_left_alone(discoveries):
+    """The VTO2000A. A few more questions, then none, and no switch."""
+    coordinator, asked = _through_the_real_client(500)
+
+    await coordinator._async_probe_cloud_connection()
+    for _ in range(coordinator_module.MAX_CAPABILITY_RETRIES + 3):
+        await coordinator._async_retry_unanswered_capabilities()
+
+    assert len(asked) == 1 + coordinator_module.MAX_CAPABILITY_RETRIES
+    assert coordinator.supports_cloud_connection() is False
+    assert discoveries == []
 
 
 async def test_a_capability_already_known_is_not_announced_again(discoveries):

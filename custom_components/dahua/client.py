@@ -6847,10 +6847,15 @@ class DahuaClient:
         does not stop a DMSS call, and VSP_PaaS does, so only VSP_PaaS is read
         here and a device without it gets no switch.
 
-        Through async_get_config, so a refusal arrives as {} rather than
-        raising into the poll's fan-out, which has no return_exceptions.
+        Strict, unlike `async_get_config`, which turns any HTTP error into {}.
+        A device answering 503 while it starts is not one without the table,
+        and the probe has to be able to tell the two apart. The poll's read
+        catches what this raises, because the fan-out has no
+        return_exceptions.
         """
-        return await self.async_get_config("VSP_PaaS")
+        return await self.get(
+            "/cgi-bin/configManager.cgi?action=getConfig&name=VSP_PaaS"
+        )
 
     async def async_set_cloud_connection(self, enabled: bool) -> dict:
         """Turn the device's cloud connection on or off, one field at a time.
