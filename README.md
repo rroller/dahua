@@ -1262,6 +1262,7 @@ Timestamp Overlay | Shows or hides the timestamp burned into the video. This is 
 Channel Title Overlay | Shows or hides the channel title overlay. The same field as `dahua.enable_channel_title`, with its state read back from the camera
 Channel Title Overlay, All Channels | On a recorder only, and on the recorder's own device page. Shows or hides the channel title on every channel at once, by writing the same field as each channel's own Channel Title Overlay switch. It reads on while any channel is showing its title, so off means none is
 Custom Title Overlay | Shows or hides the custom text overlay (group 1, which `set_text_overlay` and `get_overlay_text` now default to). The text itself is still set with `dahua.set_text_overlay`
+H.265 Auto Switch | On a recorder only, and on the recorder's own device page. With it on, the recorder sets a camera to H.265 when the camera is added, which includes one coming back after a restart. If a stream you set to H.264 keeps going back to H.265, turn this off and then set the stream again. It does not change what any stream carries now
 
 ## Lights
 Light |  Description |

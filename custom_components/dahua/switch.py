@@ -123,6 +123,24 @@ def _all_titles_reporter(coordinators: list):
     return answering[0] if answering else None
 
 
+def _h265_auto_switch_reporter(coordinators: list):
+    """The one coordinator that should carry a recorder's H.265 Auto Switch.
+
+    One setting for the box, so one switch, as for the cloud connection. The
+    lowest channel that reported the key carries it. `getattr` because most
+    doubles in the suite model only the capability their own test is about.
+    """
+    answering = [
+        c
+        for c in coordinators
+        if getattr(c, "supports_h265_auto_switch", None)
+        and c.supports_h265_auto_switch()
+    ]
+    if not answering:
+        return None
+    return min(answering, key=lambda c: c.get_channel())
+
+
 def _filed_under(entity, coordinator):
     """Which subentry this entity belongs to, as `late.py` asks.
 
@@ -147,6 +165,9 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
     alarm_output_reporter = _alarm_output_reporter(
         list(entry_coordinators(entry).values())
     )
+    h265_auto_switch_reporter = _h265_auto_switch_reporter(
+        list(entry_coordinators(entry).values())
+    )
     all_titles_reporter = _all_titles_reporter(list(entry_coordinators(entry).values()))
 
     async def build(coordinator):
@@ -159,7 +180,8 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
         """
         # I think most cameras have a motion sensor so we'll blindly add a switch for it.
         # Not an indoor monitor without a camera: there is no picture to detect motion in.
-        nonlocal cloud_reporter, alarm_output_reporter, all_titles_reporter
+        nonlocal cloud_reporter, alarm_output_reporter
+        nonlocal all_titles_reporter, h265_auto_switch_reporter
         if alarm_output_reporter is None and coordinator.supports_alarm_output():
             # A relay that turned up on a later poll, the same way the cloud
             # switch below is allowed to.
@@ -177,6 +199,11 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
             cloud_reporter = coordinator
         if cloud_reporter is coordinator:
             devices.append(DahuaCloudConnectionSwitch(coordinator, entry))
+
+        if h265_auto_switch_reporter is None:
+            h265_auto_switch_reporter = _h265_auto_switch_reporter([coordinator])
+        if h265_auto_switch_reporter is coordinator:
+            devices.append(DahuaH265AutoSwitch(coordinator, entry))
 
         if not coordinator.is_indoor_monitor_without_video():
             devices.append(DahuaMotionDetectionBinarySwitch(coordinator, entry))
@@ -537,6 +564,43 @@ class DahuaCloudConnectionSwitch(DahuaHostEntity, SwitchEntity):
     def is_on(self):
         """Whether the device says its cloud connection is on."""
         return self._coordinator.is_cloud_connection_enabled()
+
+
+class DahuaH265AutoSwitch(DahuaHostEntity, SwitchEntity):
+    """A recorder's "H.265 Auto Switch", under the name its web page gives it.
+
+    With it on, the recorder sets a camera to H.265 when the camera is added,
+    and Dahua's own support note says that includes a camera coming back after a
+    restart. So a stream somebody set to H.264 is H.265 again after the camera
+    restarts, with nothing in the recorder's log to say why. Measured on a
+    DHI-NVR5464-16P-EI: four restarts, four sub streams back on H.265.
+
+    It changes what happens the next time a camera joins, not what any stream
+    carries now. See `_h265_auto_switch_reporter` for why there is one.
+    """
+
+    _attr_translation_key = "h265_auto_switch"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    async def async_turn_on(self, **kwargs):  # pylint: disable=unused-argument
+        """Let the recorder set cameras to H.265 as they join."""
+        await self._coordinator.client.async_set_h265_auto_switch(True)
+        await self._coordinator.async_refresh()
+
+    async def async_turn_off(self, **kwargs):  # pylint: disable=unused-argument
+        """Leave each camera on the codec it was given."""
+        await self._coordinator.client.async_set_h265_auto_switch(False)
+        await self._coordinator.async_refresh()
+
+    @property
+    def unique_id(self):
+        """Per device: the serial without the channel that carries the switch."""
+        return self._coordinator.get_device_serial_number() + "_h265_auto_switch"
+
+    @property
+    def is_on(self):
+        """What the recorder last reported."""
+        return self._coordinator.is_h265_auto_switch_enabled()
 
 
 class DahuaIntelliTourSwitch(DahuaBaseEntity, SwitchEntity):

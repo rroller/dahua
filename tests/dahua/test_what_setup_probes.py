@@ -818,3 +818,35 @@ async def test_a_camera_is_not_asked_for_a_chime_at_setup(hass):
     await coordinator._async_update_data()
 
     assert CHIME_READ not in coordinator.client.asked
+
+
+# --- asked of a recorder and of nothing else ---------------------------------
+
+
+@pytest.mark.parametrize("device_class, has_it", [("NVR", True), ("IPC", False)])
+async def test_only_a_recorder_is_asked_for_its_h265_auto_switch(
+    hass, device_class, has_it
+):
+    """Setup is what asks, so a probe nothing calls would leave every recorder
+    without the switch while the probe's own tests went on passing."""
+    coordinator = _coordinator(hass)
+    coordinator.client.SHAPED["async_get_device_class"] = device_class
+    coordinator.client.SHAPED["async_get_sync_locality"] = {
+        "table.SyncLocalityConfig.H265Enable": "true"
+    }
+
+    await coordinator._async_update_data()
+
+    assert ("async_get_sync_locality" in coordinator.client.asked) is has_it
+    assert coordinator.supports_h265_auto_switch() is has_it
+
+
+async def test_a_refused_h265_auto_switch_does_not_stop_setup(hass):
+    coordinator = _coordinator(hass, refusing="async_get_sync_locality")
+    coordinator.client.SHAPED["async_get_device_class"] = "NVR"
+
+    await coordinator._async_update_data()
+
+    assert "async_get_sync_locality" in coordinator.client.asked
+    assert coordinator.initialized is True
+    assert coordinator.supports_h265_auto_switch() is False
