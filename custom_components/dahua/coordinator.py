@@ -26,11 +26,12 @@ from aiohttp import ClientError, ClientResponseError, ClientSession
 from homeassistant.components.tag import async_scan_tag
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from . import dahua_utils
@@ -184,6 +185,10 @@ def probe_failure_is_temporary(exception) -> bool:
 # within a couple of attempts or the device is genuinely mute.
 MAX_CAPABILITY_RETRIES = 3
 
+# How long after the last movement command the position is read (#1326). Long
+# enough that a run of presses costs one read rather than one each.
+PTZ_POSITION_DELAY_SECONDS = 2
+
 # One card per device, naming the channels whose main stream a browser cannot
 # be given.
 #
@@ -221,6 +226,10 @@ EVENT_NOTIFY_ENABLE = "table.DisableEventNotify.Enable"
 # and T2UServer is a different feature: turning that one off does not stop a
 # DMSS call (#591).
 CLOUD_CONNECTION_ENABLE = "table.VSP_PaaS.Enable"
+
+# The one key the H.265 Auto Switch reads, and the one its probe judges on.
+# Unindexed: one setting for the whole recorder.
+H265_AUTO_SWITCH_ENABLE = "table.SyncLocalityConfig.H265Enable"
 
 # The keys the doorbell chime select reads (#1258), and the first is the one
 # its probe judges on. Unindexed, measured on an AD410: a doorbell has one
@@ -361,7 +370,9 @@ def infrared_brightness_bank(data: dict, channel: int, profile) -> str:
     return None
 
 
-def infrared_v2_row(data: dict, channel: int, profile_mode):
+def infrared_v2_row(
+    data: dict, channel: int, profile_mode, *, banked_only: bool = False
+):
     """(profile, index, bank) for this channel's infrared emitter in Lighting_V2.
 
     None when the device serves no such row, which is the signal to use the v1
@@ -390,10 +401,17 @@ def infrared_v2_row(data: dict, channel: int, profile_mode):
     The live profile is tried first and then 0, the same fallback
     `infrared_profile` uses, because a device can serve nine profiles (channel 11
     reports 0 through 8) and the poll only holds the one it reads.
+
+    `banked_only` steps over a row that names infrared and has no brightness
+    bank. It is for a channel that declares a banked emitter somewhere: there
+    the bankless row is a stub for an emitter that is not fitted. A channel with
+    no banked declaration has nothing better, so its row is still answered, with
+    the first bank name.
     """
     for profile in dict.fromkeys([str(profile_mode), "0"]):
+        profile_prefix = "table.Lighting_V2[{0}][{1}][".format(channel, profile)
         for index in range(MAX_LIGHTING_V2_LIGHTS):
-            base = "table.Lighting_V2[{0}][{1}][{2}].".format(channel, profile, index)
+            base = "{0}{1}].".format(profile_prefix, index)
             if data.get(base + "LightType") != INFRARED_LIGHT:
                 continue
             bank = next(
@@ -402,9 +420,17 @@ def infrared_v2_row(data: dict, channel: int, profile_mode):
                     for candidate in LIGHT_BRIGHTNESS_BANKS
                     if base + candidate + "[0].Light" in data
                 ),
-                LIGHT_BRIGHTNESS_BANKS[0],
+                None,
             )
+            if bank is None:
+                if banked_only:
+                    continue
+                bank = LIGHT_BRIGHTNESS_BANKS[0]
             return (profile, index, bank)
+        # Do not borrow profile 0's infrared row when the active profile is
+        # explicitly present in Lighting_V2 and has no usable InfraredLight.
+        if any(key.startswith(profile_prefix) for key in data):
+            return None
     return None
 
 
@@ -1404,6 +1430,11 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # class for the object.__new__ tests.
     retired: bool = False
 
+    # The read of the PTZ position that is waiting for the presses to stop, and
+    # how many such reads have been taken. On the class for the same tests.
+    _ptz_position_timer: CALLBACK_TYPE | None = None
+    _ptz_position_reads: int = 0
+
     # The recorder's disks (#745), on the class for the same reason: the poll and
     # the disk sensors read them, and the many object.__new__ tests do not set
     # them. Only ever reassigned, never mutated in place, so one shared default
@@ -1469,6 +1500,14 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # so that `_profile_mode` cannot be believed. Kept across a poll that could
     # not read VideoInMode, as `_profile_mode` is.
     _profile_switches_by_itself: bool = False
+
+    # Active profile index, whether Lighting_V2 declares profiles beyond 0, and
+    # whether Lighting_V2 declares banked infrared emitters for this channel.
+    # On the class as well as in __init__ because object.__new__ test doubles
+    # set only the attributes they need.
+    _profile_mode: str = "0"
+    _lighting_v2_profiles: frozenset = frozenset()
+    _lighting_v2_declared_infrared: bool | None = None
 
     # One per channel, built on first use. See `illuminator_lock`.
     _illuminator_locks: dict | None = None
@@ -1565,6 +1604,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     # Whether this device reports the key the cloud connection switch reads.
     # On the class for the same reason as the line above.
     _supports_cloud_connection: bool = False
+
+    # Whether this recorder reports the key the H.265 Auto Switch reads. On the
+    # class for the same reason as the line above.
+    _supports_h265_auto_switch: bool = False
 
     # Whether this doorbell reports the key the chime select reads (#1258).
     # On the class for the same reason as the line above.
@@ -1697,6 +1740,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         self._supports_disarming_linkage = False
         self._supports_event_notifications = False
         self._supports_cloud_connection = False
+        self._supports_h265_auto_switch = False
         self._supports_doorbell_chime = False
         self._supports_audio_output = False
         self._supports_intelli_tour = False
@@ -1739,6 +1783,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         self._max_streams = 3  # 1 main stream + 2 sub-streams by default
 
         self._supports_lighting_v2 = False
+        self._lighting_v2_profiles = frozenset()
+        self._lighting_v2_declared_infrared = None
         self._supports_lighting_scheme_illuminator = False
         self._supports_channel_scoped_illuminator = False
         self._lighting_schemes = None
@@ -2105,6 +2151,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def async_stop(self, event: Any = None):
         """Stop anything we need to stop"""
+        self._cancel_ptz_position_timer()
         await _release_host_stream(self)
         if self._vto_task is not None:
             task = self._vto_task
@@ -2169,6 +2216,63 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 interval.total_seconds(),
             )
             self.update_interval = interval
+
+    def _reads_ptz_position(self) -> bool:
+        """Whether this device reports its position and a select shows it."""
+        return self._supports_ptz_position and self._wanted_by(SELECT)
+
+    @callback
+    def _cancel_ptz_position_timer(self) -> None:
+        if self._ptz_position_timer is not None:
+            self._ptz_position_timer()
+            self._ptz_position_timer = None
+
+    async def async_read_ptz_position(self) -> None:
+        """Ask which preset the camera is at, and nothing else (#1326).
+
+        A movement command changes one thing the poll holds. A full refresh
+        after it was a poll of everything, and an expensive one, because a CGI
+        write also forgets every shared read of the device: 8 seconds on the
+        reporter's cameras, which the press waited for and every later press
+        queued behind.
+
+        Never raises. The camera has already moved, so a refused read must not
+        report the command as failed; the next poll asks again.
+        """
+        self._cancel_ptz_position_timer()
+        if self.retired or not self._reads_ptz_position():
+            return
+        try:
+            position = await self.client.async_get_ptz_position(fresh=True)
+        except Exception as exception:  # pylint: disable=broad-except
+            _LOGGER.debug("Could not get preset position", exc_info=exception)
+            return
+        self._ptz_position_reads += 1
+        # An answer with no preset in it reads as "0", as it does in the poll.
+        self.data = {**(self.data or {}), "status.PresetID": "0", **position}
+        self._preset_position = self.data["status.PresetID"] or "0"
+        self.async_update_listeners()
+
+    @callback
+    def async_read_ptz_position_soon(self) -> None:
+        """Read the position once the movement commands have stopped.
+
+        Each command puts the read off again, so holding a direction down on a
+        dashboard costs one request at the end of it.
+        """
+        self._cancel_ptz_position_timer()
+        if self.retired or not self._reads_ptz_position():
+            return
+
+        async def _read(_now) -> None:
+            self._ptz_position_timer = None
+            await self.async_read_ptz_position()
+
+        self._ptz_position_timer = async_call_later(
+            self.hass,
+            PTZ_POSITION_DELAY_SECONDS,
+            HassJob(_read, "dahua ptz position", cancel_on_shutdown=True),
+        )
 
     def _wanted_by(self, *platforms: str) -> bool:
         """Whether anything that reads this answer is actually loaded.
@@ -2366,11 +2470,15 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_retry_lighting_v2(self) -> bool:
         """Whether an illuminator turned up that was missed at setup."""
         try:
-            await self.client.async_get_lighting_v2()
+            table = await self.client.async_get_lighting_v2()
         except PROBE_FAILED as probe_error:
             self._note_probe_refusal("lighting_v2", probe_error)
             return False
         self._note_probe_answered("lighting_v2")
+        if isinstance(table, dict):
+            self._note_lighting_v2_table(table)
+            if isinstance(getattr(self, "data", None), dict):
+                self.data.update(table)
         if not self._supports_lighting_v2:
             self._supports_lighting_v2 = True
             await self._async_discover_illuminator_route()
@@ -2619,17 +2727,25 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_probe_cloud_connection(self) -> bool:
         """Ask for the cloud table, and judge on the key the switch reads.
 
-        `async_get_config` turns an HTTP refusal into {}, so a probe written as
-        "did the read raise" concludes that every device has this. Measured on
-        a VTO2000A, which answers HTTP 500 for VSP_PaaS while four other tables
-        answer 200 on the same request with the same credentials, and on a
-        VTO2311R-WP, which answers with the table, `table.VSP_PaaS.Enable`
-        included.
+        On the key and not on the read having worked: a 200 can carry a table
+        without it. Measured on a VTO2311R-WP, which answers with the table,
+        `table.VSP_PaaS.Enable` included.
+
+        A 400 or a table without the key settles it. A timeout or a 5xx does
+        not: see `probe_failure_is_temporary`. A VTO2000A answers HTTP 500 for
+        VSP_PaaS every time, while four other tables answer 200 on the same
+        request with the same credentials. Nothing in one 500 tells that from a
+        device still starting, so it is asked `MAX_CAPABILITY_RETRIES` more
+        times and then left alone, still without a switch.
         """
         try:
             table = await self.client.async_get_cloud_connection()
         except PROBE_FAILED as probe_error:
             self._note_probe_refusal("cloud_connection", probe_error)
+            if probe_failure_is_temporary(probe_error):
+                # A status makes `_note_probe_refusal` call it an answer. This
+                # one is not, so a later poll asks again.
+                self._probe_refusals["cloud_connection"]["answered"] = False
             self._supports_cloud_connection = False
             return False
         self._note_probe_answered("cloud_connection")
@@ -2644,6 +2760,39 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         """Whether a cloud table turned up that was missed at setup."""
         already = self._supports_cloud_connection
         return await self._async_probe_cloud_connection() and not already
+
+    async def _async_probe_h265_auto_switch(self) -> bool:
+        """Ask a recorder for its H.265 Auto Switch, and judge on the key.
+
+        Only a recorder adds cameras, so nothing else is asked. The gate is in
+        here rather than at the call so that the retry applies the same one.
+
+        A 400 or a table without the key settles it. A timeout or a 5xx does
+        not: see `probe_failure_is_temporary`.
+        """
+        if not self.is_recorder_host():
+            return False
+        try:
+            table = await self.client.async_get_sync_locality()
+        except PROBE_FAILED as probe_error:
+            self._note_probe_refusal("h265_auto_switch", probe_error)
+            if probe_failure_is_temporary(probe_error):
+                # A status makes `_note_probe_refusal` call it an answer. A 503
+                # is not one, so a later poll asks again (rroller on #1321).
+                self._probe_refusals["h265_auto_switch"]["answered"] = False
+            self._supports_h265_auto_switch = False
+            return False
+        self._note_probe_answered("h265_auto_switch")
+        self._supports_h265_auto_switch = H265_AUTO_SWITCH_ENABLE in table
+        _LOGGER.debug(
+            "Device supports H.265 Auto Switch=%s", self._supports_h265_auto_switch
+        )
+        return self._supports_h265_auto_switch
+
+    async def _async_retry_h265_auto_switch(self) -> bool:
+        """Whether the H.265 Auto Switch turned up that was missed at setup."""
+        already = self._supports_h265_auto_switch
+        return await self._async_probe_h265_auto_switch() and not already
 
     async def _async_probe_doorbell_chime(self) -> bool:
         """Ask a doorbell for its chime table, and judge on the key (#1258).
@@ -3823,7 +3972,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 # off is never asked.
                 if self._wanted_by(SWITCH):
                     await self._async_probe_cloud_connection()
-                    # Per channel, unlike the line above: the tour belongs to
+                    await self._async_probe_h265_auto_switch()
+                    # Per channel, unlike the lines above: the tour belongs to
                     # the channel whose row carries Enable.
                     await self._async_probe_intelli_tour()
 
@@ -4026,21 +4176,23 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 self._supports_floodlightmode = self.supports_floodlightmode()
 
                 self._supports_lighting = await self.async_detect_lighting_support()
-                _LOGGER.debug(
-                    "Device supports infrared lighting=%s",
-                    self.supports_infrared_light(),
-                )
 
                 # Checking lighting_v2 support
+                lighting_v2_probe = None
                 try:
-                    await self.client.async_get_lighting_v2()
+                    lighting_v2_probe = await self.client.async_get_lighting_v2()
                     self._supports_lighting_v2 = True
                 except PROBE_FAILED as probe_error:
                     self._note_probe_refusal("lighting_v2", probe_error)
                     self._supports_lighting_v2 = False
-                    pass
+                if isinstance(lighting_v2_probe, dict):
+                    self._note_lighting_v2_table(lighting_v2_probe)
                 _LOGGER.debug(
                     "Device supports Lighting_V2=%s", self._supports_lighting_v2
+                )
+                _LOGGER.debug(
+                    "Device supports infrared lighting=%s",
+                    self.supports_infrared_light(),
                 )
 
                 # IPC-Color4M-TZ accepts ordinary Lighting_V2 writes but its
@@ -4196,6 +4348,13 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             # We need the profile mode (0=day, 1=night, 2=scene)
             if (
                 (self._supports_profile_mode and not self.is_doorbell())
+                or (
+                    self._lighting_v2_has_other_profiles()
+                    and not self.is_doorbell()
+                    and self._declared_infrared_emitter() is True
+                    and self.supports_infrared_light()
+                    and self._wanted_by(LIGHT, SELECT)
+                )
                 or (self.supports_profile_management() and self._wanted_by(SELECT))
                 or (self.supports_profile_schedule() and self._wanted_by(TIME))
                 or (self.supports_video_color("Style") and self._wanted_by(SELECT))
@@ -4249,6 +4408,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             # The profile mode above has to be read first because the lighting
             # call below needs it. The PTZ position does not, so it joins the
             # fan-out rather than costing an extra round trip ahead of it.
+            ptz_position_reads = self._ptz_position_reads
+
             async def _ptz_position():
                 try:
                     return await self.client.async_get_ptz_position()
@@ -4306,9 +4467,11 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 coros.append(
                     asyncio.ensure_future(self._async_fetch_video_in_options())
                 )
-            if self._supports_ptz_position and self._wanted_by(SELECT):
+            if self._reads_ptz_position():
                 coros.append(asyncio.ensure_future(_ptz_position()))
-            if self.supports_infrared_light() and self._wanted_by(LIGHT):
+            if (
+                self.supports_infrared_light() and self._wanted_by(LIGHT)
+            ) or self._infrared_mode_select_reads_lighting():
                 coros.append(
                     asyncio.ensure_future(
                         self.client.async_get_config_lighting(
@@ -4327,6 +4490,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             if self._supports_cloud_connection and self._wanted_by(SWITCH):
                 coros.append(
                     asyncio.ensure_future(self._async_fetch_cloud_connection())
+                )
+            if self._supports_h265_auto_switch and self._wanted_by(SWITCH):
+                coros.append(
+                    asyncio.ensure_future(self._async_fetch_h265_auto_switch())
                 )
             if self._supports_doorbell_chime and self._wanted_by(SELECT):
                 coros.append(asyncio.ensure_future(self._async_fetch_doorbell_chime()))
@@ -4437,13 +4604,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 coros.append(
                     asyncio.ensure_future(self._async_fetch_video_in_day_night())
                 )
-            # Lighting_V2 is the light platform's table -- except that the
-            # Amcrest doorbell's "Security Light" is a *select*, and its
-            # current_option reads table.Lighting_V2[0][0][1].Mode/.State. A
-            # select is not a light, so gating this on LIGHT alone left that
-            # entity reading an absent table and reporting "Off" forever for
-            # anyone who turned the light platform off. The condition mirrors
-            # the one select.py creates it under, so nothing else over-fetches.
+            # Lighting_V2 is the light platform's table, plus two selects that
+            # read from it: the Amcrest doorbell's "Security Light" select
+            # (`table.Lighting_V2[0][0][1].Mode/.State`) and the Infrared Mode
+            # select (`table.Lighting_V2[c][p][i].Mode` and emitter gating).
             if self._supports_lighting_v2 and (
                 self._wanted_by(LIGHT)
                 or (
@@ -4451,6 +4615,7 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                     and self.supports_security_light()
                     and self._wanted_by(SELECT)
                 )
+                or self._infrared_mode_select_reads_lighting()
             ):
                 coros.append(asyncio.ensure_future(self._async_fetch_lighting_v2()))
             if getattr(
@@ -4528,6 +4693,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                     )
 
             if self._supports_ptz_position:
+                if self._ptz_position_reads != ptz_position_reads:
+                    # A press was answered while this poll was running, and its
+                    # read is the newer of the two.
+                    data["status.PresetID"] = self._preset_position
                 self._preset_position = data.get("status.PresetID", "0") or "0"
 
             # Only if it was not already fetched above: on a camera that both
@@ -6353,6 +6522,28 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             value = (getattr(self, "data", None) or {}).get(CLOUD_CONNECTION_ENABLE)
         return None if value is None else {CLOUD_CONNECTION_ENABLE: value}
 
+    async def _async_fetch_h265_auto_switch(self) -> dict | None:
+        """Poll the H.265 Auto Switch, keeping the one key the switch reads.
+
+        Wrapped for the reason every read here is: the gather has no
+        `return_exceptions`, so one refused read would fail the whole refresh
+        (#1006, #1024). A read that says nothing carries the previous answer,
+        so a momentary refusal does not report the setting as off.
+        """
+        try:
+            table = await self.client.async_get_sync_locality()
+        except Exception as exception:  # pylint: disable=broad-except
+            _LOGGER.debug(
+                "Could not read H.265 Auto Switch on %s",
+                self._address,
+                exc_info=exception,
+            )
+            table = {}
+        value = table.get(H265_AUTO_SWITCH_ENABLE)
+        if value is None:
+            value = (getattr(self, "data", None) or {}).get(H265_AUTO_SWITCH_ENABLE)
+        return None if value is None else {H265_AUTO_SWITCH_ENABLE: value}
+
     async def _async_fetch_doorbell_chime(self) -> dict | None:
         """Poll the doorbell's chime, keeping the two keys the select reads.
 
@@ -7470,9 +7661,11 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         )
 
     def supports_infrared_light(self) -> bool:
-        """
-        Returns true if this camera has an infrared light.  For example, the IPC-HDW3849HP-AS-PV does not, but most
-        others do. I don't know of a better way to detect this
+        """Return whether this channel has an infrared light.
+
+        Banked `Lighting_V2` emitter declarations decide first, falling back to
+        the legacy model-name exclusions (`-AS-PV`, `-AS-NI`, `LED-S2`) when the
+        table names no banked emitters.
         """
         if not self._supports_lighting:
             return False
@@ -7497,27 +7690,85 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
             # because some indoor monitors do have a camera and this says
             # nothing about those.
             return False
-        if self._lists_emitters_without_infrared():
-            return False
+        declared = self._declared_infrared_emitter()
+        if declared is not None:
+            return declared
         return (
             "-AS-PV" not in self.model
             and "-AS-NI" not in self.model
             and "LED-S2" not in self.model
         )  # IPC-HFW2439SP-SA-LED-S2 also has no infrared light
 
-    def _lists_emitters_without_infrared(self) -> bool:
-        """Whether this channel lists its lights and infrared is not among them.
+    def _note_lighting_v2_table(self, table: dict) -> None:
+        """Remember emitter and profile facts observed in a Lighting_V2 reply.
 
-        The infrared half of #1094. An IPC-Color4K-X has no infrared emitter,
-        matches none of the model strings below, and so got an Infrared light
-        and an Infrared Mode select that drive nothing. Its Lighting_V2 table,
-        which the poll already reads, says so on two firmwares (2.840...28.R
-        and 35.R): one row, `LightType=WhiteLight`, with NearLight and
-        FarLight banks, and no InfraredLight row at all. `getCapsEx` agrees,
-        `LightTypeComplex: ["WhiteLight"]`, but that needs three RPC2 calls
-        and `ConfigVersion: 2` firmware, and this needs nothing.
+        What a reply shows is kept, and what one leaves out takes nothing back.
+        Devices answer 200 with no body, and the table is host-wide, so a reply
+        can hold other channels and not this one, or part of this one. The
+        emitter is still fitted. Forgetting it then would stop a select-only
+        setup from ever asking again, because this memory is what keeps that
+        read going. A reload starts from nothing.
+        """
+        if not table:
+            return
+        self._lighting_v2_profiles |= self._parse_lighting_v2_profiles(table)
+        declared = self._parse_declared_infrared_emitter(table)
+        if declared is not None and not self._lighting_v2_declared_infrared:
+            self._lighting_v2_declared_infrared = declared
 
-        **Withdrawn only where the table names a real emitter.** A row counts
+    def _parse_lighting_v2_profiles(self, data: dict | None) -> frozenset:
+        """The profiles one Lighting_V2 reply has rows for on this channel."""
+        prefix = f"table.Lighting_V2[{self._channel}]["
+        return frozenset(
+            key[len(prefix) :].split("]", 1)[0]
+            for key in data or {}
+            if key.startswith(prefix)
+        )
+
+    def _lighting_v2_has_other_profiles(self) -> bool:
+        """Whether this channel has Lighting_V2 rows outside profile 0."""
+        held = self._parse_lighting_v2_profiles(getattr(self, "data", None))
+        return bool((self._lighting_v2_profiles | held) - {"0"})
+
+    def _infrared_mode_select_reads_lighting(self) -> bool:
+        """Whether the Infrared Mode select alone needs the lighting tables.
+
+        Only where this channel's own `Lighting_V2` declared a banked infrared
+        emitter, which the setup probe has already found out. Asking
+        `supports_infrared_light()` instead would read both tables on every
+        model the name list does not exclude, for as long as Select is enabled.
+        """
+        return (
+            self._wanted_by(SELECT)
+            and self._declared_infrared_emitter() is True
+            and self.supports_infrared_light()
+        )
+
+    def _declared_infrared_emitter(self) -> bool | None:
+        """Whether this channel's Lighting_V2 emitters include infrared.
+
+        Returns True when at least one banked `InfraredLight` row is declared
+        in any profile of this channel, False when banked emitters are listed
+        without `InfraredLight`, and None when no banked emitters are named
+        (so the caller falls back to the model-name exclusion list).
+
+        Measured on two Smart Dual Light `-AS-PV` cameras
+        (`DH-IPC-HDW3549H-AS-PV` and `DH-IPC-HFW3549T1-AS-PV`, firmware
+        `3.140.0000000.39.R,build:2025-07-18`): `Lighting_V2[0][0]` declares
+        `[0] InfraredLight` with `MiddleLight[0].Light=50`, `[1] WhiteLight`
+        with `NearLight[0].Light=50`, and `[2] AIMixLight` (agreeing with
+        `devVideoInput.getCapsEx` `LightTypeComplex: ["InfraredLight",
+        "WhiteLight", "AIMixLight"]`). Night-time tests confirmed profile 0 is
+        the live row and `Lighting_V2` drives the physical IR LED under
+        `InfraredMode`, while #1274 refuses `Manual`/`Off` writes under `AIMode`.
+
+        On the negative side (#1094), an `IPC-Color4K-X` has no infrared
+        emitter, matches none of the excluded model strings, and reports on
+        two firmwares (2.840...28.R and 35.R) one row `LightType=WhiteLight`
+        with `NearLight` and `FarLight` banks and no `InfraredLight` row at all
+        (`getCapsEx` `LightTypeComplex: ["WhiteLight"]`).
+
+        **Believed only where the table names a real emitter.** A row counts
         when it is `InfraredLight` or `WhiteLight` and carries a brightness
         bank. Measured on a DHI-NVR5464-16P-EI against `LightTypeComplex`,
         that test agreed on all 36 such rows, while `LightType` alone names
@@ -7526,10 +7777,10 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         bank of its own and says nothing about which emitters exist.
 
         So a device that names no lights, or only stub or composite rows,
-        keeps the model-name answer it has always had. That is not the same
-        rule as the white light's, which withdraws on any named row: absence
-        of an infrared row is only believed from a table that demonstrably
-        lists the emitters that are there.
+        returns None and keeps the model-name answer it has always had. That is
+        not the same rule as the white light's, which withdraws on any named
+        row: infrared presence or absence is only believed from a table that
+        demonstrably lists the emitters that are there.
 
         **Every profile of the channel, not the first.** The table is
         `[channel][profile][light]`, and a profile lists the lights it uses.
@@ -7539,10 +7790,22 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         live one. So the rows are taken from the keys that are there, whatever
         their profile or index, and one banked infrared row anywhere in the
         channel keeps the controls.
+
+        **An emitter once seen stays declared**, whatever the reply held now
+        leaves out: see `_note_lighting_v2_table`. Whether it can be written to
+        at the moment is `infrared_has_usable_row`'s question.
         """
-        data = getattr(self, "data", None) or {}
+        if self._lighting_v2_declared_infrared:
+            return True
+        parsed = self._parse_declared_infrared_emitter(getattr(self, "data", None))
+        if parsed is not None:
+            return parsed
+        return self._lighting_v2_declared_infrared
+
+    def _parse_declared_infrared_emitter(self, data: dict | None) -> bool | None:
+        """Scan one data dict for banked InfraredLight / WhiteLight emitters."""
         if not data:
-            return False
+            return None
         prefix = "table.Lighting_V2[{0}][".format(self._channel)
         emitters = set()
         for key, light in data.items():
@@ -7556,7 +7819,9 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 for bank in LIGHT_BRIGHTNESS_BANKS
             ):
                 emitters.add(light)
-        return bool(emitters) and INFRARED_LIGHT not in emitters
+        if not emitters:
+            return None
+        return INFRARED_LIGHT in emitters
 
     def supports_floodlightmode(self) -> bool:
         """Returns true if this camera supports floodlight mode"""
@@ -7786,6 +8051,15 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
     def is_cloud_connection_enabled(self) -> bool:
         """Whether the device's cloud connection is switched on."""
         return str(self.data.get(CLOUD_CONNECTION_ENABLE, "")).lower() == "true"
+
+    def supports_h265_auto_switch(self) -> bool:
+        """Whether this recorder reports the key the H.265 Auto Switch reads."""
+        return self._supports_h265_auto_switch
+
+    def is_h265_auto_switch_enabled(self) -> bool | None:
+        """Whether the recorder sets cameras to H.265, or None if not read yet."""
+        value = (self.data or {}).get(H265_AUTO_SWITCH_ENABLE)
+        return None if value is None else str(value).lower() == "true"
 
     def supports_doorbell_chime(self) -> bool:
         """Whether this doorbell reports the key the chime select reads."""
@@ -8345,6 +8619,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 ),
                 "",
             )
+        if not self.infrared_has_usable_row():
+            return ""
         return self.data.get(
             "table.Lighting[{0}][{1}].Mode".format(
                 self._channel, self.get_infrared_profile()
@@ -8374,9 +8650,16 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         """The brightness bank this channel's infrared emitter uses."""
         if self.infrared_uses_lighting_v2():
             return self.get_infrared_v2_row()[2]
-        return infrared_brightness_bank(
+        bank = infrared_brightness_bank(
             self.data, self._channel, self.get_infrared_profile()
         )
+        if bank is not None:
+            return bank
+        if self._declared_infrared_emitter() is True:
+            row = self.get_infrared_v2_row()
+            if row is not None:
+                return row[2]
+        return None
 
     def lighting_v2_samples(self) -> int:
         """How many real Lighting_V2 readings this channel's poll has taken.
@@ -8410,12 +8693,47 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         live cannot be read there, and infrared is for the dark, when it is
         Night (#1230).
         """
-        profile = (
-            DAY_NIGHT_SWITCH_PROFILES[0]
-            if self._profile_switches_by_itself
-            else self.get_profile_mode()
+        if self._profile_switches_by_itself:
+            return next(iter(self._day_night_infrared_rows()), None)
+        return self._infrared_v2_row_in(self.get_profile_mode())
+
+    def _infrared_v2_row_in(self, profile):
+        """`infrared_v2_row` for one profile, by the rule this channel is under.
+
+        Where a banked infrared emitter is declared, only a banked row is one.
+        A write names the bank, and a device declines one naming a field the row
+        does not have, so a stub written first would end the press before the
+        real row was reached. Nor is another profile's row used in place of one
+        the device has and this reply left out: that is a write to a profile
+        the camera is not on.
+        """
+        declared = self._declared_infrared_emitter() is True
+        if declared and self._lighting_v2_profile_is_left_out(profile):
+            return None
+        return infrared_v2_row(self.data, self._channel, profile, banked_only=declared)
+
+    def _lighting_v2_profile_is_left_out(self, profile) -> bool:
+        """Whether a profile this channel has reported is not in the reply held."""
+        profile = str(profile)
+        return (
+            profile in self._lighting_v2_profiles
+            and profile not in self._parse_lighting_v2_profiles(self.data)
         )
-        return infrared_v2_row(self.data, self._channel, profile)
+
+    def _day_night_infrared_rows(self) -> list:
+        """The rows of a camera that switches by itself, Night's first.
+
+        None while either profile is left out of the reply. It may be the live
+        one, and a write to the other alone would be reported as a success.
+        """
+        if self._declared_infrared_emitter() is True and any(
+            map(self._lighting_v2_profile_is_left_out, DAY_NIGHT_SWITCH_PROFILES)
+        ):
+            return []
+        rows = dict.fromkeys(
+            self._infrared_v2_row_in(profile) for profile in DAY_NIGHT_SWITCH_PROFILES
+        )
+        return [row for row in rows if row is not None]
 
     def get_infrared_other_v2_rows(self) -> list:
         """The rows an infrared write has to reach besides `get_infrared_v2_row`.
@@ -8427,13 +8745,24 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         """
         if not self._profile_switches_by_itself:
             return []
-        rows = dict.fromkeys(
-            infrared_v2_row(self.data, self._channel, profile)
-            for profile in DAY_NIGHT_SWITCH_PROFILES
-        )
-        return [
-            row for row in rows if row is not None and row != self.get_infrared_v2_row()
-        ]
+        return self._day_night_infrared_rows()[1:]
+
+    def infrared_has_usable_row(self) -> bool:
+        """Whether the active profile has an addressable infrared row.
+
+        A channel that declares banked emitters in `Lighting_V2` (for example,
+        `WhiteLight` in profile 0 and `InfraredLight` in profile 1) keeps its
+        infrared controls so profile 1 can drive the emitter when active. While
+        a profile with no banked `InfraredLight` row in `Lighting_V2` is active,
+        `get_infrared_v2_row()` is None and the legacy `Lighting` table cannot
+        address any infrared emitter row.
+
+        Channels that declare no banked `Lighting_V2` emitters continue to use
+        the legacy `Lighting` table.
+        """
+        if self._declared_infrared_emitter() is True:
+            return self.get_infrared_v2_row() is not None
+        return True
 
     def infrared_reads_lighting_v2(self) -> bool:
         """Whether this channel's infrared state should be *read* from Lighting_V2.
@@ -8490,6 +8819,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
                 )
             )
         else:
+            if not self.infrared_has_usable_row():
+                return None
             bank = self.get_infrared_bank()
             if bank is None:
                 # A doorbell's infrared has no brightness bank, so there is no
@@ -9734,6 +10065,8 @@ class DahuaDataUpdateCoordinator(DataUpdateCoordinator):
         # reading from the carried one above, which is otherwise invisible: see
         # `async_write_infrared_mode`, which must not learn a permanent refusal
         # from a sample that may predate the write it is checking.
+        if isinstance(table, dict):
+            self._note_lighting_v2_table(table)
         self._lighting_v2_samples += 1
         return table
 
@@ -9791,6 +10124,7 @@ RETRYABLE_CAPABILITIES = {
     ]: DahuaDataUpdateCoordinator._async_retry_audio_in_denoise,
     "coaxial_control": DahuaDataUpdateCoordinator._async_retry_coaxial_control,
     "cloud_connection": DahuaDataUpdateCoordinator._async_retry_cloud_connection,
+    "h265_auto_switch": DahuaDataUpdateCoordinator._async_retry_h265_auto_switch,
     "doorbell_chime": DahuaDataUpdateCoordinator._async_retry_doorbell_chime,
     "intelli_tour": DahuaDataUpdateCoordinator._async_retry_intelli_tour,
     "cloud_upgrade": DahuaDataUpdateCoordinator._async_retry_cloud_upgrade,

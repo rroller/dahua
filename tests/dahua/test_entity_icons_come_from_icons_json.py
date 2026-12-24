@@ -72,6 +72,7 @@ WAS = {
     ("switch", "noise_filter"): "mdi:filter",
     ("switch", "alarm_output"): "mdi:alarm-light",
     ("switch", "cloud_connection"): "mdi:cloud-outline",
+    ("switch", "h265_auto_switch"): "mdi:video-switch-outline",
     ("switch", "intelli_tour"): "mdi:rotate-360",
     ("switch", "disarming"): "mdi:alarm-check",
     ("switch", "encode_audio_main"): "mdi:volume-high",

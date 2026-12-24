@@ -27,6 +27,7 @@ from .infrared import (
     MODE_BY_OPTION,
     OPTION_BY_MODE,
     async_write_infrared_mode,
+    infrared_has_usable_row,
     infrared_write_is_refused,
 )
 from .late import async_add_and_keep_watching
@@ -408,7 +409,11 @@ class DahuaInfraredModeSelect(DahuaBaseEntity, SelectEntity):
         `brightness_level` are read off the same table and are correct, so the
         reading half of this is still useful where the writing half is not.
         """
-        return super().available and not infrared_write_is_refused(self._coordinator)
+        return (
+            super().available
+            and infrared_has_usable_row(self._coordinator)
+            and not infrared_write_is_refused(self._coordinator)
+        )
 
     @property
     def current_option(self):
@@ -580,7 +585,7 @@ class DahuaCameraPresetPositionSelect(DahuaBaseEntity, SelectEntity):
             await self._coordinator.client.async_goto_preset_position(
                 channel, int(option)
             )
-        await self._coordinator.async_refresh()
+        await self._coordinator.async_read_ptz_position()
 
     @property
     def unique_id(self):

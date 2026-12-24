@@ -28,7 +28,7 @@ from .entity import DahuaBaseEntity
 from .late import async_add_and_keep_watching
 from .client import SECURITY_LIGHT_TYPE
 from .illuminator_restore import override_store_key
-from .infrared import async_write_infrared_mode
+from .infrared import async_write_infrared_mode, infrared_has_usable_row
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -103,6 +103,11 @@ class DahuaInfraredLight(DahuaBaseEntity, LightEntity):
         see https://developers.home-assistant.io/docs/entity_registry_index/#unique-id-requirements
         """
         return self._coordinator.get_serial_number() + "_infrared"
+
+    @property
+    def available(self) -> bool:
+        """Unavailable while the active profile has no infrared emitter row."""
+        return super().available and infrared_has_usable_row(self._coordinator)
 
     @property
     def is_on(self):
