@@ -288,7 +288,7 @@ async def test_resolving_a_clip_plays_the_channel_number_over_hls(monkeypatch):
 
     assert "channel=5" in captured["url"]
     assert "starttime=2026_10_04_12_00_00" in captured["url"]
-    assert "endtime=2026_10_04_13_00_00" in captured["url"]
+    assert captured["url"].endswith("endtime=2026_10_04_13_00_10")
     assert captured["provider"] == ("hls", 120)
     # What it does when told is in test_a_clip_is_played_once.py.
     assert callable(captured["told_when_it_ends"])
@@ -298,6 +298,39 @@ async def test_resolving_a_clip_plays_the_channel_number_over_hls(monkeypatch):
     # The exact string the media-browser dialog matches to use its hls.js player;
     # the other HLS spelling falls back to a <video> that Chromium cannot play.
     assert media.mime_type == "application/x-mpegURL"
+
+
+@pytest.mark.parametrize(
+    "end,asked",
+    [
+        ("2026_10_04_12_00_03", "2026_10_04_12_00_13"),
+        ("2026_10_04_23_59_55", "2026_10_05_00_00_05"),
+        ("2026_12_31_23_59_59", "2027_01_01_00_00_09"),
+        # Not a time anybody can add to, so the recorder is asked as before.
+        ("2026_10_04", "2026_10_04"),
+        ("", ""),
+    ],
+)
+async def test_a_clip_is_asked_for_past_its_end(monkeypatch, end, asked):
+    """#1316: Home Assistant drops what follows the last whole segment, so a clip
+    of a few seconds had no picture at all."""
+    captured = _patch_stream(monkeypatch)
+    source = DahuaMediaSource(_Hass(_Entry("e1", [_Coord()])))
+
+    await source.async_resolve_media(_item("FILE|e1|0|2026_10_04_12_00_00|" + end))
+
+    assert "starttime=2026_10_04_12_00_00&" in captured["url"]
+    assert captured["url"].endswith("&endtime=" + asked)
+
+
+async def test_the_list_still_shows_when_the_clip_really_ended():
+    record = {**R2, "EndTime": "2026-10-04 13:00:03"}
+    source = DahuaMediaSource(_Hass(_Entry("e1", [_Coord(records=[record])])))
+
+    day = await source.async_browse_media(_item("DAY|e1|0|2026-10-04"))
+
+    assert day.children[0].title == "13:00:00 - 13:00:03  Event"
+    assert day.children[0].identifier.endswith("|2026_10_04_13_00_03")
 
 
 async def test_resolve_rejects_a_non_file_identifier(monkeypatch):
