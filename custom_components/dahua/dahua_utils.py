@@ -1024,6 +1024,9 @@ EVENT_PRIVATE_FIELDS = frozenset(
         "cardno",
         "cardnumber",
         "cardname",
+        # What a doorbell calls the card in its `DoorCard` event (#1331). The name
+        # alone does not say what the number is of, so it goes wherever it appears.
+        "number",
         "user",
         "userid",
         "username",

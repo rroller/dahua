@@ -27,6 +27,7 @@ from custom_components.dahua import (
     RECENT_EVENT_COUNT,
     DahuaDataUpdateCoordinator,
     dahua_utils,
+    diagnostics,
 )
 
 
@@ -147,6 +148,39 @@ def test_cards_users_and_credentials_do_not():
     )
 
     assert set(summary.values()) == {"<redacted>"}
+
+
+def test_a_swiped_card_is_in_neither_list_of_the_dump():
+    """#1331, from a DHI-VTO2311R-WP. One swipe is two events, and the second
+    calls the card `Number`, so a dump that hid `CardNo` still published it."""
+    c = _wired_coordinator()
+    card = "0a1b2c3d"
+    for code, data in (
+        ("AccessControl", {"CardNo": card, "Status": 1, "ErrorCode": 0}),
+        ("DoorCard", {"Check": [0, 0], "InputType": 0, "Number": card, "Type": 0}),
+    ):
+        c.on_receive_vto_event(
+            {"Action": "Pulse", "Code": code, "Data": data, "Index": 0}
+        )
+
+    recent = [row["event"] for row in diagnostics._recent_events_block(c, 0)]
+    latest = diagnostics._latest_by_code_block(c, 0)
+
+    assert card not in repr(recent) and card not in repr(latest)
+    # What a report is asked for is still there: which field, and the rest.
+    for swipe in (recent[1], latest["DoorCard"]["event"]):
+        assert swipe["Data"] == {
+            "Check": [0, 0],
+            "InputType": 0,
+            "Number": "<redacted>",
+            "Type": 0,
+        }
+    assert latest["AccessControl"]["event"]["Data"]["Status"] == 1
+
+
+def test_a_count_is_not_a_card():
+    """The neighbour, from the same swipe: `AccessSnap` counts its pictures."""
+    assert dahua_utils.summarise_event({"Numbers": 2}) == {"Numbers": 2}
 
 
 def test_the_underscore_spelling_is_caught_too():
