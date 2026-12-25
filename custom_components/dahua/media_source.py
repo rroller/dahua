@@ -20,7 +20,7 @@ Limitations, stated rather than discovered:
 import logging
 import re
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from homeassistant.components.camera import DynamicStreamSettings
 from homeassistant.components.media_player import BrowseError, MediaClass, MediaType
@@ -82,6 +82,16 @@ _CLIP_IDLE_SECONDS = 120
 # STREAM_RESTART_INCREMENT after it ended, so this has to come before that.
 _CLIP_DRAIN_SECONDS = STREAM_RESTART_INCREMENT - 1
 
+# How much more than the clip to ask the recorder for, in seconds (#1316). Home
+# Assistant hands video to the player a segment at a time, and a segment ends only
+# at the first keyframe after about six seconds. What comes after the last such
+# keyframe is dropped, so a clip that ended before the first one played as an empty
+# player, and every other clip lost its last seconds. Measured on a DHI-NVR5464
+# with two seconds between keyframes: 3 and 5 second clips never played, a 3 second
+# one asked for with ten more did. A recorder asked for time it has no footage of,
+# past now or in a gap, plays what it has.
+_CLIP_RUN_ON_SECONDS = 10
+
 # Dahua recording flags -> a word a person recognises in the browser.
 _FLAG_LABELS = {
     "Timing": "Continuous",
@@ -105,6 +115,17 @@ _EVENT_LABELS = {
 def _to_underscore(dahua_time: str) -> str:
     """ "2026-10-04 12:00:00" -> "2026_10_04_12_00_00", the cam/playback form."""
     return dahua_time.replace("-", "_").replace(" ", "_").replace(":", "_")
+
+
+def _run_on(end: str) -> str:
+    """A clip's end in the cam/playback form, moved on far enough to play it all."""
+    try:
+        last = datetime.strptime(end, "%Y_%m_%d_%H_%M_%S")
+    except ValueError:
+        return end
+    return (last + timedelta(seconds=_CLIP_RUN_ON_SECONDS)).strftime(
+        "%Y_%m_%d_%H_%M_%S"
+    )
 
 
 def _event_names(record: dict) -> str:
@@ -203,7 +224,7 @@ class DahuaMediaSource(MediaSource):
         # The url carries the credentials, so it goes to create_stream and
         # nowhere else -- never a log line, a title, or the identifier.
         url = coordinator.client.get_rtsp_playback_url(
-            coordinator.get_channel_number(), start, end
+            coordinator.get_channel_number(), start, _run_on(end)
         )
         stream = create_stream(self.hass, url, {}, DynamicStreamSettings())
         stream.add_provider(HLS_PROVIDER, timeout=_CLIP_IDLE_SECONDS)
