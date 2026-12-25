@@ -129,6 +129,44 @@ def test_clip_title_names_the_span_and_the_kind():
     )
 
 
+@pytest.mark.parametrize(
+    "events,shown",
+    [
+        # The two a DHI-NVR5464 was seen to give.
+        (["CrossLineDetection"], "Event: line crossing"),
+        (["CrossRegionDetection"], "Event: region crossing"),
+        (["SmartMotionHuman"], "Event: person"),
+        (["SmartMotionVehicle"], "Event: vehicle"),
+        (["VideoMotion"], "Event: motion"),
+        # A code nobody has named is still worth more than "Event" alone.
+        (["LeftDetection"], "Event: left detection"),
+        (["_DoorFace_"], "Event: door face"),
+        # More than one, and the same one twice.
+        (["SmartMotionHuman", "VideoMotion"], "Event: person, motion"),
+        (["VideoMotion", "VideoMotion"], "Event: motion"),
+        # Nothing usable leaves the title as it was.
+        ([], "Event"),
+        (None, "Event"),
+        ([""], "Event"),
+        ([None, 3], "Event"),
+        ("VideoMotion", "Event"),
+    ],
+)
+def test_an_event_clip_says_what_it_was_for(events, shown):
+    """#1316: a day of clips all called "Event" does not say which to open."""
+    assert _clip_title({**R2, "Events": events}) == "13:00:00 - 14:00:00  " + shown
+
+
+def test_the_event_is_shown_where_no_kind_was_given():
+    record = {**R2, "Flags": [], "Events": ["SmartMotionHuman"]}
+
+    assert _clip_title(record) == "13:00:00 - 14:00:00  person"
+
+
+def test_a_continuous_clip_keeps_its_name():
+    assert _clip_title({**R1, "Events": []}) == "12:00:00 - 13:00:00  Continuous"
+
+
 # --- browse -----------------------------------------------------------------
 
 

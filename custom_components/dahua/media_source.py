@@ -18,6 +18,7 @@ Limitations, stated rather than discovered:
 """
 
 import logging
+import re
 import time
 from datetime import timedelta
 
@@ -89,14 +90,41 @@ _FLAG_LABELS = {
     "Marker": "Marked",
 }
 
+# What an event clip was recorded for, where the code's own words would not say
+# it (#1316). Any other code is spelled out as it stands.
+_EVENT_LABELS = {
+    "SmartMotionHuman": "person",
+    "SmartMotionVehicle": "vehicle",
+    "VideoMotion": "motion",
+    "AlarmLocal": "alarm input",
+    "CrossLineDetection": "line crossing",
+    "CrossRegionDetection": "region crossing",
+}
+
 
 def _to_underscore(dahua_time: str) -> str:
     """ "2026-10-04 12:00:00" -> "2026_10_04_12_00_00", the cam/playback form."""
     return dahua_time.replace("-", "_").replace(" ", "_").replace(":", "_")
 
 
+def _event_names(record: dict) -> str:
+    """What the recorder says an event clip was for, or nothing where it does not."""
+    codes = record.get("Events")
+    names = []
+    for code in codes if isinstance(codes, list) else []:
+        if not isinstance(code, str) or not code:
+            continue
+        name = _EVENT_LABELS.get(code)
+        if name is None:
+            name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", code).replace("_", " ")
+            name = name.strip().lower()
+        if name and name not in names:
+            names.append(name)
+    return ", ".join(names)
+
+
 def _clip_title(record: dict) -> str:
-    """A clip's label: its time span, then the kind of recording it is."""
+    """A clip's label: its time span, the kind of recording it is, and its event."""
     start = str(record.get("StartTime", "") or "")
     end = str(record.get("EndTime", "") or "")
     start_clock = start.split(" ", 1)[1] if " " in start else start
@@ -106,6 +134,9 @@ def _clip_title(record: dict) -> str:
         for flag in (record.get("Flags") or [])
         if flag in _FLAG_LABELS
     )
+    events = _event_names(record)
+    if events:
+        label = "{0}: {1}".format(label, events) if label else events
     span = "{0} - {1}".format(start_clock, end_clock).strip(" -")
     return "{0}  {1}".format(span, label).strip() if label else span
 
