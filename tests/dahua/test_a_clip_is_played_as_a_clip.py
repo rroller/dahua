@@ -11,12 +11,20 @@ way that thread does.
 
 import asyncio
 import datetime
+import gc
 import re
+import weakref
 from datetime import timedelta
 
 import pytest
 from homeassistant.components.camera import DynamicStreamSettings
-from homeassistant.components.stream import Stream
+from homeassistant.components.stream import (
+    ATTR_SETTINGS,
+    ATTR_STREAMS,
+    Stream,
+    create_stream,
+)
+from homeassistant.components.stream import DOMAIN as STREAM_DOMAIN
 from homeassistant.components.stream.core import (
     STREAM_SETTINGS_NON_LL_HLS,
     Part,
@@ -33,8 +41,8 @@ from custom_components.dahua.clip_player import DATA_CLIPS, async_play_clip
 class _Source:
     """The recorder's end of a real Stream."""
 
-    def __init__(self, hass):
-        self.stream = Stream(
+    def __init__(self, hass, stream=None):
+        self.stream = stream or Stream(
             hass,
             "rtsp://admin:SECRETPASS@host/cam/playback",
             {},
@@ -66,10 +74,10 @@ class _Source:
             _stream_outputs=list(self.stream.outputs().values()),
         )
 
-    async def send(self, count, seconds=1.0):
+    async def send(self, count, seconds=1.0, to_a_segment=6):
         """Send this many parts, six to a segment, as fast as they can be taken."""
         for _ in range(count):
-            if self._sent % 6 == 0:
+            if self._sent % to_a_segment == 0:
                 self.new_segment()
                 await asyncio.sleep(0)
             data = b"part%d" % self._sent
@@ -158,6 +166,30 @@ async def test_a_clip_shorter_than_the_head_start_still_plays(hass, clip, source
     assert text.endswith("#EXT-X-ENDLIST\n")
 
 
+async def test_video_that_comes_a_keyframe_at_a_time_is_played_too(hass, clip, source):
+    """With `ll_hls` off there are no parts of a second, only whole pieces.
+
+    Home Assistant then hands over video at each keyframe, as one part to a segment.
+    """
+    asked = asyncio.ensure_future(clip.playlist())
+    await asyncio.sleep(0)
+    await source.send(2, seconds=5.0, to_a_segment=1)
+
+    # One of them is more than the head start, so the player is not kept waiting.
+    text = await asyncio.wait_for(asked, 1)
+    assert "#EXT-X-TARGETDURATION:5" in text
+    assert re.findall(r"^#EXTINF:(.+),$", text, re.M) == ["5.000"]
+    text, numbers = await _listed(clip)
+    assert numbers == [0, 1]
+    assert (clip.part(0), clip.part(1)) == (b"part0", b"part1")
+
+    source.says(False)
+    await hass.async_block_till_done()
+    text, numbers = await _listed(clip)
+    assert numbers == [0, 1]
+    assert text.endswith("#EXT-X-ENDLIST" + chr(10))
+
+
 async def test_a_source_that_stops_before_its_first_part_has_no_video(
     hass, clip, source
 ):
@@ -234,6 +266,54 @@ async def test_a_clip_nobody_is_fetching_is_given_up_on(hass, clip, source):
     assert source.stops >= 1
     assert clip.ended
     assert hass.data[DATA_CLIPS] == {}
+
+
+async def test_a_clip_given_up_on_lets_go_of_its_video(hass, http):
+    """Home Assistant keeps the stream, so the stream must not keep the clip.
+
+    Every stream create_stream has made stays in Home Assistant's own list until it
+    stops, and a stream keeps what it was told to call. That was the clip, and with
+    it two minutes of video for each clip that had been played.
+    """
+    # Setting up `stream` needs PyAV, which the tests run without. This is what its
+    # setup leaves that create_stream uses: that it was set up, the settings it
+    # copies, and the list it keeps every stream in.
+    hass.config.components.add(STREAM_DOMAIN)
+    hass.data[STREAM_DOMAIN] = {
+        ATTR_SETTINGS: STREAM_SETTINGS_NON_LL_HLS,
+        ATTR_STREAMS: [],
+    }
+    stream = create_stream(
+        hass, "rtsp://admin:SECRETPASS@host/cam/playback", {}, DynamicStreamSettings()
+    )
+    source = _Source(hass, stream)
+    path = async_play_clip(hass, stream)
+    clip = hass.data[DATA_CLIPS][path.split("/")[-2]]
+    await (await _opened(clip, source, 150))
+    source.says(False)
+    await hass.async_block_till_done()
+
+    # The clip is over, and a player still fetching the end of it is served.
+    assert clip.part(149) == b"part149"
+    assert clip.init() == b"INIT"
+
+    await _after(hass, clip_player.CLIP_IDLE_SECONDS + 1)
+
+    assert hass.data[DATA_CLIPS] == {}
+    assert stream in hass.data[STREAM_DOMAIN][ATTR_STREAMS]
+    # A request that was already under way gets nothing, and breaks nothing.
+    assert clip.part(149) is None
+    assert clip.init() is None
+    assert await clip.playlist() is None
+    # Nor does such a request keep Home Assistant's output, and its segments, alive.
+    assert clip._output is None
+    source.says(True)
+    source.says(False)
+
+    gone = weakref.ref(clip)
+    del clip
+    gc.collect()
+    assert gone() is None
 
 
 async def test_a_clip_that_was_never_opened_is_given_up_on_too(hass, clip, source):

@@ -7,10 +7,14 @@ decisions: the tree it builds, the identifier it round-trips, the channel it
 plays, and that the credentialled url never reaches a title or identifier.
 """
 
+import dataclasses
 import types
 
 import pytest
 from homeassistant.components.media_player import BrowseError
+from homeassistant.components.stream import ATTR_SETTINGS
+from homeassistant.components.stream import DOMAIN as STREAM_DOMAIN
+from homeassistant.components.stream.core import STREAM_SETTINGS_NON_LL_HLS
 
 from custom_components.dahua import media_source as ms
 from custom_components.dahua.media_source import (
@@ -106,8 +110,16 @@ class _ConfigEntries:
 
 
 class _Hass:
-    def __init__(self, *entries):
+    def __init__(self, *entries, ll_hls=True):
         self.config_entries = _ConfigEntries(entries)
+        # What Home Assistant holds once `stream:` is set up, with `ll_hls` as given.
+        self.data = {
+            STREAM_DOMAIN: {
+                ATTR_SETTINGS: dataclasses.replace(
+                    STREAM_SETTINGS_NON_LL_HLS, ll_hls=ll_hls
+                )
+            }
+        }
 
 
 def _item(identifier):
@@ -313,6 +325,32 @@ async def test_a_clip_is_asked_for_past_its_end(monkeypatch, end, asked):
 
     assert "starttime=2026_10_04_12_00_00&" in captured["url"]
     assert captured["url"].endswith("&endtime=" + asked)
+
+
+async def test_a_clip_is_asked_for_further_past_its_end_without_parts(monkeypatch):
+    """With `ll_hls` off, what follows the last keyframe is dropped, not the last part."""
+    captured = _patch_stream(monkeypatch)
+    source = DahuaMediaSource(_Hass(_Entry("e1", [_Coord()]), ll_hls=False))
+
+    await source.async_resolve_media(
+        _item("FILE|e1|0|2026_10_04_12_00_00|2026_10_04_12_00_03")
+    )
+
+    assert captured["url"].endswith("&endtime=2026_10_04_12_00_13")
+
+
+def test_the_setting_home_assistant_keeps_for_no_parts_asks_the_longer_way():
+    """Home Assistant's own object for `ll_hls: false`, as its setup stores it."""
+    hass = types.SimpleNamespace(
+        data={STREAM_DOMAIN: {ATTR_SETTINGS: STREAM_SETTINGS_NON_LL_HLS}}
+    )
+
+    assert ms._run_on_seconds(hass) == 10
+
+
+def test_a_clip_is_asked_for_the_longer_way_when_the_setting_cannot_be_read():
+    """Too much is a few seconds of extra video. Too little is an empty player."""
+    assert ms._run_on_seconds(types.SimpleNamespace(data={})) == 10
 
 
 async def test_the_list_still_shows_when_the_clip_really_ended():

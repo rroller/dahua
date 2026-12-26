@@ -58,6 +58,11 @@ CLIP_KEEP_SECONDS = CLIP_IDLE_SECONDS
 CLIP_HEAD_START_SECONDS = 3
 
 
+@callback
+def _nobody() -> None:
+    """What a stream tells of its source once its clip has been forgotten."""
+
+
 class Clip:
     """One clip being played: its stream, and the parts the player may still want."""
 
@@ -97,7 +102,14 @@ class Clip:
         self._cancel_idle = None
         self._hass.data[DATA_CLIPS].pop(self._token, None)
         self._end()
-        await self._stream.remove_provider(self._output)
+        # Home Assistant keeps every stream it has made until it stops, and a stream
+        # keeps whatever it calls. Left as it was, that is this clip and the two
+        # minutes of video it holds, once for each clip that has been played.
+        self._stream.set_update_callback(_nobody)
+        output, self._output = self._output, None
+        self._parts.clear()
+        self._init = None
+        await self._stream.remove_provider(output)
 
     @callback
     def _end(self) -> None:

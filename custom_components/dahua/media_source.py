@@ -31,7 +31,8 @@ from homeassistant.components.media_source import (
     PlayMedia,
     Unresolvable,
 )
-from homeassistant.components.stream import create_stream
+from homeassistant.components.stream import ATTR_SETTINGS, create_stream
+from homeassistant.components.stream import DOMAIN as STREAM_DOMAIN
 
 # The media-browser dialog routes a resolved source to its hls.js player
 # (ha-hls-player) only when the mime is exactly this string. The stream
@@ -72,6 +73,15 @@ _CLIPS_PER_DAY = 3000
 # or in a gap, plays what it has.
 _CLIP_RUN_ON_SECONDS = 1
 
+# The same, where `ll_hls` is turned off under `stream:` in configuration.yaml. Home
+# Assistant then makes no parts of a second: video is handed over only at a keyframe,
+# and what follows the last one is dropped. Measured with Home Assistant's own stream
+# code and the frontend's player: of four seconds holding one keyframe, nothing
+# played, and of thirteen with a keyframe every five, the first ten did. So the clip
+# is run on far enough to reach a keyframe past its end, which shows up to this much
+# of what was recorded after it.
+_CLIP_RUN_ON_SECONDS_WITHOUT_PARTS = 10
+
 # Dahua recording flags -> a word a person recognises in the browser.
 _FLAG_LABELS = {
     "Timing": "Continuous",
@@ -97,15 +107,21 @@ def _to_underscore(dahua_time: str) -> str:
     return dahua_time.replace("-", "_").replace(" ", "_").replace(":", "_")
 
 
-def _run_on(end: str) -> str:
+def _run_on_seconds(hass: HomeAssistant) -> int:
+    """How far past its end to ask for a clip, which depends on how it is cut up."""
+    settings = hass.data.get(STREAM_DOMAIN, {}).get(ATTR_SETTINGS)
+    if getattr(settings, "ll_hls", False):
+        return _CLIP_RUN_ON_SECONDS
+    return _CLIP_RUN_ON_SECONDS_WITHOUT_PARTS
+
+
+def _run_on(end: str, seconds: int) -> str:
     """A clip's end in the cam/playback form, moved on far enough to play it all."""
     try:
         last = datetime.strptime(end, "%Y_%m_%d_%H_%M_%S")
     except ValueError:
         return end
-    return (last + timedelta(seconds=_CLIP_RUN_ON_SECONDS)).strftime(
-        "%Y_%m_%d_%H_%M_%S"
-    )
+    return (last + timedelta(seconds=seconds)).strftime("%Y_%m_%d_%H_%M_%S")
 
 
 def _event_names(record: dict) -> str:
@@ -176,7 +192,9 @@ class DahuaMediaSource(MediaSource):
         # The url carries the credentials, so it goes to create_stream and
         # nowhere else -- never a log line, a title, or the identifier.
         url = coordinator.client.get_rtsp_playback_url(
-            coordinator.get_channel_number(), start, _run_on(end)
+            coordinator.get_channel_number(),
+            start,
+            _run_on(end, _run_on_seconds(self.hass)),
         )
         stream = create_stream(self.hass, url, {}, DynamicStreamSettings())
         return PlayMedia(async_play_clip(self.hass, stream), HLS_MIME_THE_DIALOG_PLAYS)
