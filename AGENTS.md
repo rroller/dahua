@@ -57,6 +57,7 @@ custom_components/dahua/
 ├── repairs.py              # Repair flows: switch to HTTPS, remove leftover entries
 ├── diagnostics.py          # The dump. Talks to no device; reports held state only
 ├── media_source.py         # Browse and play the recorder's clips
+├── clip_player.py          # Serves a clip's video to the player, from its beginning
 ├── flow_preview.py         # Serves one snapshot to the add dialog
 ├── audio.py                # Turns "play this" into bytes the speaker takes:
 │                           #   a URL or a file becomes A-law at 8 kHz. Knows

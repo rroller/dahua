@@ -31,12 +31,8 @@ from homeassistant.components.media_source import (
     PlayMedia,
     Unresolvable,
 )
-from homeassistant.components.stream import (
-    HLS_PROVIDER,
-    Stream,
-    create_stream,
-)
-from homeassistant.components.stream.const import STREAM_RESTART_INCREMENT
+from homeassistant.components.stream import ATTR_SETTINGS, create_stream
+from homeassistant.components.stream import DOMAIN as STREAM_DOMAIN
 
 # The media-browser dialog routes a resolved source to its hls.js player
 # (ha-hls-player) only when the mime is exactly this string. The stream
@@ -46,12 +42,12 @@ from homeassistant.components.stream.const import STREAM_RESTART_INCREMENT
 # playback failed with "does not support this type of media" and no request was
 # ever made. Read out of the 2026.x frontend, confirmed on a live Edge session.
 HLS_MIME_THE_DIALOG_PLAYS = "application/x-mpegURL"
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.event import async_call_later
+from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from custom_components.dahua import entry_coordinators
 
+from .clip_player import async_play_clip
 from .const import DOMAIN
 from .rpc2 import Rpc2MethodRefused
 
@@ -70,27 +66,21 @@ _CLIP_CACHE_TTL = 30.0
 # drops is the oldest (#1265).
 _CLIPS_PER_DAY = 3000
 
-# How long a clip is kept coming for a player that has stopped fetching video, in
-# seconds. It is what ends a long clip that was closed part way: until it runs
-# out the recorder goes on playing that clip to nobody. Asking for the playlist
-# does not count as fetching, so a player paused for longer than this, and the
-# half minute it has already buffered, plays what it has and then stops (#1323).
-_CLIP_IDLE_SECONDS = 120
-
-# How long after a clip has ended to close its stream. The player is a segment or
-# two behind and still has them to fetch, and Home Assistant opens the clip again
-# STREAM_RESTART_INCREMENT after it ended, so this has to come before that.
-_CLIP_DRAIN_SECONDS = STREAM_RESTART_INCREMENT - 1
-
 # How much more than the clip to ask the recorder for, in seconds (#1316). Home
-# Assistant hands video to the player a segment at a time, and a segment ends only
-# at the first keyframe after about six seconds. What comes after the last such
-# keyframe is dropped, so a clip that ended before the first one played as an empty
-# player, and every other clip lost its last seconds. Measured on a DHI-NVR5464
-# with two seconds between keyframes: 3 and 5 second clips never played, a 3 second
-# one asked for with ten more did. A recorder asked for time it has no footage of,
-# past now or in a gap, plays what it has.
-_CLIP_RUN_ON_SECONDS = 10
+# Assistant hands over video in parts of about a second, and what follows the last
+# whole one is dropped. Measured on a DHI-NVR5464, a clip asked for as it is listed
+# loses up to half a second. A recorder asked for time it has no footage of, past now
+# or in a gap, plays what it has.
+_CLIP_RUN_ON_SECONDS = 1
+
+# The same, where `ll_hls` is turned off under `stream:` in configuration.yaml. Home
+# Assistant then makes no parts of a second: video is handed over only at a keyframe,
+# and what follows the last one is dropped. Measured with Home Assistant's own stream
+# code and the frontend's player: of four seconds holding one keyframe, nothing
+# played, and of thirteen with a keyframe every five, the first ten did. So the clip
+# is run on far enough to reach a keyframe past its end, which shows up to this much
+# of what was recorded after it.
+_CLIP_RUN_ON_SECONDS_WITHOUT_PARTS = 10
 
 # Dahua recording flags -> a word a person recognises in the browser.
 _FLAG_LABELS = {
@@ -117,15 +107,21 @@ def _to_underscore(dahua_time: str) -> str:
     return dahua_time.replace("-", "_").replace(" ", "_").replace(":", "_")
 
 
-def _run_on(end: str) -> str:
+def _run_on_seconds(hass: HomeAssistant) -> int:
+    """How far past its end to ask for a clip, which depends on how it is cut up."""
+    settings = hass.data.get(STREAM_DOMAIN, {}).get(ATTR_SETTINGS)
+    if getattr(settings, "ll_hls", False):
+        return _CLIP_RUN_ON_SECONDS
+    return _CLIP_RUN_ON_SECONDS_WITHOUT_PARTS
+
+
+def _run_on(end: str, seconds: int) -> str:
     """A clip's end in the cam/playback form, moved on far enough to play it all."""
     try:
         last = datetime.strptime(end, "%Y_%m_%d_%H_%M_%S")
     except ValueError:
         return end
-    return (last + timedelta(seconds=_CLIP_RUN_ON_SECONDS)).strftime(
-        "%Y_%m_%d_%H_%M_%S"
-    )
+    return (last + timedelta(seconds=seconds)).strftime("%Y_%m_%d_%H_%M_%S")
 
 
 def _event_names(record: dict) -> str:
@@ -162,34 +158,6 @@ def _clip_title(record: dict) -> str:
     return "{0}  {1}".format(span, label).strip() if label else span
 
 
-def _close_when_played(hass: HomeAssistant, stream: Stream) -> None:
-    """Close a clip's stream once the clip has ended, so it is played once.
-
-    A clip is finite, and the stream component takes the end of any source for a
-    camera that dropped out: it logs an error and opens the clip again, waiting
-    ten seconds longer each time, until the output goes idle (#1323). A player
-    left open fetched every one of those, so its output never went idle and the
-    clip played over and over.
-
-    The stream says only that its source stopped, not why. Video having come is
-    what tells an end from a clip that would not open, and one that would not
-    open is left to be tried again.
-    """
-
-    async def close(_now) -> None:
-        await stream.stop()
-
-    @callback
-    def source_stopped_or_started() -> None:
-        if stream.available:
-            return
-        output = stream.outputs().get(HLS_PROVIDER)
-        if output is not None and output.last_sequence >= 0:
-            async_call_later(hass, _CLIP_DRAIN_SECONDS, close)
-
-    stream.set_update_callback(source_stopped_or_started)
-
-
 async def async_get_media_source(hass: HomeAssistant) -> "DahuaMediaSource":
     """Set up Dahua media source."""
     return DahuaMediaSource(hass)
@@ -224,16 +192,12 @@ class DahuaMediaSource(MediaSource):
         # The url carries the credentials, so it goes to create_stream and
         # nowhere else -- never a log line, a title, or the identifier.
         url = coordinator.client.get_rtsp_playback_url(
-            coordinator.get_channel_number(), start, _run_on(end)
+            coordinator.get_channel_number(),
+            start,
+            _run_on(end, _run_on_seconds(self.hass)),
         )
         stream = create_stream(self.hass, url, {}, DynamicStreamSettings())
-        stream.add_provider(HLS_PROVIDER, timeout=_CLIP_IDLE_SECONDS)
-        _close_when_played(self.hass, stream)
-        # Hand back the media playlist, not the master. Reolink's platinum media
-        # source does the same replace; it is a no-op if the endpoint name has no
-        # "master_" prefix, so it can only help.
-        endpoint = stream.endpoint_url(HLS_PROVIDER).replace("master_", "")
-        return PlayMedia(endpoint, HLS_MIME_THE_DIALOG_PLAYS)
+        return PlayMedia(async_play_clip(self.hass, stream), HLS_MIME_THE_DIALOG_PLAYS)
 
     # -- browse -------------------------------------------------------------
 
