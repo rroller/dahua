@@ -254,23 +254,19 @@ def _patch_stream(monkeypatch):
     """Replace create_stream with a recorder and return it."""
     captured = {}
 
-    class _Stream:
-        def add_provider(self, fmt, timeout=None):
-            captured["provider"] = (fmt, timeout)
-
-        def set_update_callback(self, update_callback):
-            captured["told_when_it_ends"] = update_callback
-
-        def endpoint_url(self, fmt):
-            captured["endpoint_fmt"] = fmt
-            return "/api/hls/TOKEN/master_playlist.m3u8"
+    stream = object()
 
     def fake_create_stream(hass, url, options, settings):
         captured["url"] = url
         captured["options"] = options
-        return _Stream()
+        return stream
+
+    def fake_play_clip(hass, played):
+        captured["played"] = played is stream
+        return "/api/dahua/clip/TOKEN/playlist.m3u8"
 
     monkeypatch.setattr(ms, "create_stream", fake_create_stream)
+    monkeypatch.setattr(ms, "async_play_clip", fake_play_clip)
     monkeypatch.setattr(ms, "DynamicStreamSettings", lambda: object())
     return captured
 
@@ -288,13 +284,10 @@ async def test_resolving_a_clip_plays_the_channel_number_over_hls(monkeypatch):
 
     assert "channel=5" in captured["url"]
     assert "starttime=2026_10_04_12_00_00" in captured["url"]
-    assert captured["url"].endswith("endtime=2026_10_04_13_00_10")
-    assert captured["provider"] == ("hls", 120)
-    # What it does when told is in test_a_clip_is_played_once.py.
-    assert callable(captured["told_when_it_ends"])
-    assert captured["endpoint_fmt"] == "hls"
-    # The master prefix is stripped, the way Reolink's media source does it.
-    assert media.url == "/api/hls/TOKEN/playlist.m3u8"
+    assert captured["url"].endswith("endtime=2026_10_04_13_00_01")
+    # What becomes of it is in test_a_clip_is_played_as_a_clip.py.
+    assert captured["played"] is True
+    assert media.url == "/api/dahua/clip/TOKEN/playlist.m3u8"
     # The exact string the media-browser dialog matches to use its hls.js player;
     # the other HLS spelling falls back to a <video> that Chromium cannot play.
     assert media.mime_type == "application/x-mpegURL"
@@ -303,17 +296,16 @@ async def test_resolving_a_clip_plays_the_channel_number_over_hls(monkeypatch):
 @pytest.mark.parametrize(
     "end,asked",
     [
-        ("2026_10_04_12_00_03", "2026_10_04_12_00_13"),
-        ("2026_10_04_23_59_55", "2026_10_05_00_00_05"),
-        ("2026_12_31_23_59_59", "2027_01_01_00_00_09"),
+        ("2026_10_04_12_00_03", "2026_10_04_12_00_04"),
+        ("2026_10_04_23_59_59", "2026_10_05_00_00_00"),
+        ("2026_12_31_23_59_59", "2027_01_01_00_00_00"),
         # Not a time anybody can add to, so the recorder is asked as before.
         ("2026_10_04", "2026_10_04"),
         ("", ""),
     ],
 )
 async def test_a_clip_is_asked_for_past_its_end(monkeypatch, end, asked):
-    """#1316: Home Assistant drops what follows the last whole segment, so a clip
-    of a few seconds had no picture at all."""
+    """#1316: Home Assistant drops what follows the last whole part."""
     captured = _patch_stream(monkeypatch)
     source = DahuaMediaSource(_Hass(_Entry("e1", [_Coord()])))
 
