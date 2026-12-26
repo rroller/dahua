@@ -88,9 +88,8 @@ def source(hass):
 
 
 @pytest.fixture
-async def http(hass, hass_client_no_auth):
+async def http(hass):
     assert await async_setup_component(hass, "http", {})
-    return await hass_client_no_auth()
 
 
 @pytest.fixture
@@ -262,14 +261,17 @@ async def test_fetching_video_keeps_a_clip_and_asking_for_the_list_does_not(
     assert clip.ended
 
 
-async def test_what_a_player_can_ask_for(hass, http, source):
+async def test_what_a_player_can_ask_for(hass, http, hass_client_no_auth, source):
+    # The clip first. Home Assistant lets a view be added while it is running, and the
+    # client these tests use may not.
     path = async_play_clip(hass, source.stream)
+    client = await hass_client_no_auth()
     clip = hass.data[DATA_CLIPS][path.split("/")[-2]]
     base = path.removesuffix("playlist.m3u8")
     # No video yet.
-    assert (await http.get(base + "init.mp4")).status == 404
+    assert (await client.get(base + "init.mp4")).status == 404
 
-    asked = asyncio.ensure_future(http.get(path))
+    asked = asyncio.ensure_future(client.get(path))
     while not source.starts:
         await asyncio.sleep(0.01)
     await source.send(7)
@@ -282,12 +284,12 @@ async def test_what_a_player_can_ask_for(hass, http, source):
     # Everything the list names is found where the list says it is.
     names = re.findall(r'URI="([^"]+)"', text) + re.findall(r"^[^#\n]+$", text, re.M)
     assert names[0] == "init.mp4" and len(names) >= 4
-    bodies = [await (await http.get(base + name)).read() for name in names]
+    bodies = [await (await client.get(base + name)).read() for name in names]
     assert bodies == [b"INIT"] + [b"part%d" % n for n in range(len(names) - 1)]
 
     for unknown in ("99.m4s", "-1.m4s", "0", "x.m4s", "².m4s", "playlist"):
-        assert (await http.get(base + unknown)).status == 404, unknown
-    assert (await http.get("/api/dahua/clip/wrong/playlist.m3u8")).status == 404
+        assert (await client.get(base + unknown)).status == 404, unknown
+    assert (await client.get("/api/dahua/clip/wrong/playlist.m3u8")).status == 404
 
     clip._cancel_idle()
     clip._end()
