@@ -279,6 +279,14 @@ one RPC2 login with a keepalive; one connector; at most
 `MAX_CONCURRENT_REQUESTS_PER_HOST` (2) requests in flight. These devices are
 small, they log every login, and #577 and #603 are what happens without it.
 
+**One request goes beside that queue: a move's start and its stop.** The queue
+is first come, first served, and a poll puts every read in it at once, so a
+stop sent just after a poll began waited for the whole poll while the camera
+went on turning (#1326, 8 seconds on an IP8M-2899EW-AI). `_PTZ_MOVE` names the
+two requests and `_move_slot` is their lane, one wide per address, so a device
+can see three requests in flight while somebody is steering and never four. A
+preset is not one of them: nothing has to stop it.
+
 **Channel numbering.** The channel index is 0-based and the channel number is
 usually index + 1, but some firmware uses the same value for both.
 `async_device_is_zero_indexed` decides once per device from a snapshot probe, and

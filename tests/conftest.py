@@ -21,6 +21,7 @@ def _clear_shared_host_reads():
 
     client_module._HOST_CACHE.clear()
     client_module._HOST_LIMITS.clear()
+    client_module._HOST_MOVE_LIMITS.clear()
     client_module._HOST_REMOTE_IVS_LOCKS.clear()
     client_module._HOST_LIGHTING_SCHEME_LOCKS.clear()
     client_module._HOST_VIDEO_IN_MODE_LOCKS.clear()
@@ -35,6 +36,7 @@ def _clear_shared_host_reads():
     yield
     client_module._HOST_CACHE.clear()
     client_module._HOST_LIMITS.clear()
+    client_module._HOST_MOVE_LIMITS.clear()
     client_module._HOST_REMOTE_IVS_LOCKS.clear()
     client_module._HOST_LIGHTING_SCHEME_LOCKS.clear()
     client_module._HOST_VIDEO_IN_MODE_LOCKS.clear()
