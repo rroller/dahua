@@ -550,6 +550,38 @@ def _host_limiter(address: str) -> asyncio.Semaphore:
     return limiter
 
 
+# A move's start and its stop do not wait in that queue (#1326).
+#
+# ptz.cgi turns the camera from a start until a stop, so how far it goes is how
+# long the stop takes to arrive. The queue above is first come, first served,
+# and a poll puts every one of its reads in it at once. A stop sent just after
+# a poll began therefore waited for all of them: on an IP8M-2899EW-AI whose
+# poll takes 8.3 seconds the debug log shows the stop written 1.2 seconds after
+# the start, the poll finishing 7.3 seconds after that, and the reporter saw
+# the camera turn about half a circle. A start caught the same way moved the
+# camera 7.5 seconds after the press.
+#
+# So these two requests have a lane of their own, one wide. It costs the device
+# one request beyond the cap above, for the moment somebody is steering, and
+# never more than one: presses still reach it in the order they were made. A
+# preset is not a move in this sense. Nothing has to stop it, so it waits its
+# turn like any other write.
+MAX_CONCURRENT_MOVES_PER_HOST = 1
+_HOST_MOVE_LIMITS: dict = {}
+_PTZ_MOVE = re.compile(
+    r"/cgi-bin/ptz\.cgi\?action=(?:start|stop)&channel=\d+&code=(?!GotoPreset&)"
+)
+
+
+def _host_move_limiter(address: str) -> asyncio.Semaphore:
+    """Returns the lane a move's start and stop take on this address."""
+    limiter = _HOST_MOVE_LIMITS.get(address)
+    if limiter is None:
+        limiter = asyncio.Semaphore(MAX_CONCURRENT_MOVES_PER_HOST)
+        _HOST_MOVE_LIMITS[address] = limiter
+    return limiter
+
+
 # The digest challenge a device hands out is not per connection: any request
 # with the right credentials can use it. Eleven config entries for one NVR were
 # each taking a 401 to get their own copy of the same challenge, at exactly the
@@ -8254,6 +8286,20 @@ class DahuaClient:
                 await stack.enter_async_context(self._host_limit)
             yield
 
+    @asynccontextmanager
+    async def _move_slot(self):
+        """Wait for this host's move lane, beside the queue. See `_PTZ_MOVE`.
+
+        The same shape as `_request_slot`, with the same ceiling on the wait,
+        so it is used the same way round. Looked up by address when it is
+        wanted rather than kept on the client, because the lane belongs to the
+        address and a client built without its constructor has no copy.
+        """
+        async with AsyncExitStack() as stack:
+            async with asyncio.timeout(MAX_QUEUE_WAIT_SECONDS):
+                await stack.enter_async_context(_host_move_limiter(self._address))
+            yield
+
     async def get(self, url: str, verify_ok=False) -> dict:
         """Get information from the API, sharing the read across this device.
 
@@ -8759,7 +8805,9 @@ class DahuaClient:
             # One line on purpose: the parenthesised multi-context form bumps
             # the Python version black infers for this file, and black then
             # rewrites four unrelated `async with` statements elsewhere in it.
-            async with self._request_slot(), asyncio.timeout(TIMEOUT_SECONDS) as budget:
+            # A move's start and stop go beside the queue, not into it.
+            slot = self._move_slot() if _PTZ_MOVE.search(url) else self._request_slot()
+            async with slot, asyncio.timeout(TIMEOUT_SECONDS) as budget:
                 response = None
                 # The device's config writes, one transaction at a time, and the
                 # CGI write that starts one is inside it.
