@@ -11,6 +11,20 @@ event clip opens on what set it off.
 A picture is as large as the camera's main stream, 0.6 to 0.7 MB measured, and a
 screen of clips asks for a dozen. So it is made small here, once, and kept.
 
+## How long one is kept
+
+For as long as the channel it came from is set up, and no longer. A reload can
+put a different camera behind the same entry and channel, and a removal puts
+none there, so a picture is kept with the coordinator it was fetched through and
+is served only while that is still the one the entry holds: checked on every
+request, before the kept picture is looked at, and again when a lookup comes
+back, because a reload can happen while the device is answering. An unload
+drops the entry's pictures outright, so they do not hold its coordinators.
+
+The browser is told to ask every time (`no-cache` with an `ETag`), and is
+answered 304 when what it has is still the picture. Its own copy would
+otherwise outlive the camera by a day, where nothing here could take it back.
+
 ## About requires_auth
 
 Unlike the clip's video, this is asked for by Home Assistant's own page, which
@@ -19,6 +33,7 @@ the 2026.12 frontend: `fetchWithAuth`). So the view is an ordinary authenticated
 one and the path needs no secret in it.
 """
 
+import hashlib
 import io
 import logging
 from collections import OrderedDict
@@ -39,6 +54,9 @@ _LOGGER = logging.getLogger(__package__)
 THUMBNAIL_PATH = "/api/dahua/clip_thumbnail"
 
 DATA_THUMBNAILS = "dahua_clip_thumbnails"
+
+# The entries whose unload is being listened for, so each is listened to once.
+DATA_THUMBNAIL_ENTRIES = "dahua_clip_thumbnail_entries"
 
 # How far into a clip to look for its picture. A recorder that keeps one a
 # second answers in the first; one that keeps them only for events may hold the
@@ -133,6 +151,20 @@ def async_thumbnail_url(
     return thumbnail_url(entry_id, channel, start, end)
 
 
+@callback
+def async_forget_entry(hass: HomeAssistant, entry_id: str) -> None:
+    """Drop every picture kept for an entry. Its channels are going away."""
+    kept = hass.data.get(DATA_THUMBNAILS) or {}
+    for key in [key for key in kept if key[0] == entry_id]:
+        del kept[key]
+    hass.data.get(DATA_THUMBNAIL_ENTRIES, set()).discard(entry_id)
+
+
+def picture_tag(body: bytes) -> str:
+    """What names a picture to a browser that already holds one."""
+    return hashlib.sha256(body).hexdigest()[:32]
+
+
 class DahuaClipThumbnailView(HomeAssistantView):
     """Serve a clip's picture. See the module docstring about auth."""
 
@@ -142,6 +174,28 @@ class DahuaClipThumbnailView(HomeAssistantView):
     def __init__(self, hass: HomeAssistant) -> None:
         """Keep hass, because the pictures live there rather than on this instance."""
         self.hass = hass
+
+    @callback
+    def _coordinator(self, entry_id: str, channel: int):
+        """The channel as it is set up now, or None where it is not."""
+        entry = self.hass.config_entries.async_get_entry(entry_id)
+        if entry is None or entry.domain != DOMAIN:
+            return None
+        coordinator = entry_coordinators(entry).get(channel)
+        # Retired is set as an unload begins, before the entry lets go of it.
+        if coordinator is None or getattr(coordinator, "retired", False):
+            return None
+        return coordinator
+
+    @callback
+    def _forget_with(self, entry_id: str) -> None:
+        """Have the entry's pictures dropped when it unloads. Asked for once."""
+        listening = self.hass.data.setdefault(DATA_THUMBNAIL_ENTRIES, set())
+        entry = self.hass.config_entries.async_get_entry(entry_id)
+        if entry_id in listening or entry is None:
+            return
+        listening.add(entry_id)
+        entry.async_on_unload(lambda: async_forget_entry(self.hass, entry_id))
 
     async def get(
         self, request: web.Request, entry_id: str, channel: str, start: str, end: str
@@ -155,33 +209,48 @@ class DahuaClipThumbnailView(HomeAssistantView):
         # clip still being recorded ends later each time the day is listed, and
         # with its end in the key every listing asked the device for it again.
         key = (entry_id, int(channel), start)
-        body = kept.get(key)
-        if body is None:
-            body = await self._async_make(entry_id, int(channel), window)
-            if body is None:
+        # Before the kept picture is looked at: it belongs to the coordinator
+        # it was fetched through, and that may no longer be the one there.
+        coordinator = self._coordinator(entry_id, int(channel))
+        held = kept.get(key)
+        if held is not None and held[0] is not coordinator:
+            del kept[key]
+            held = None
+        if coordinator is None:
+            raise web.HTTPNotFound
+        if held is None:
+            body = await self._async_make(coordinator, int(channel), window)
+            # The entry can be reloaded while the device is answering. What
+            # came back then is the old camera's, and is neither kept nor shown.
+            if (
+                body is None
+                or self._coordinator(entry_id, int(channel)) is not coordinator
+            ):
                 raise web.HTTPNotFound
-            kept[key] = body
+            held = kept[key] = (coordinator, picture_tag(body), body)
+            self._forget_with(entry_id)
             while len(kept) > THUMBNAILS_KEPT:
                 kept.popitem(last=False)
         else:
             kept.move_to_end(key)
-        return web.Response(
-            body=body,
-            content_type="image/jpeg",
-            # A clip's picture does not change, and the page asks again each
-            # time the day is opened.
-            headers={"Cache-Control": "private, max-age=86400"},
+        _, tag, body = held
+        # Asked for every time, and answered briefly when nothing has changed:
+        # a copy the browser may use unasked would outlive the camera.
+        known = any(
+            theirs.value in (tag, "*") for theirs in request.if_none_match or ()
         )
+        response = (
+            web.Response(status=304)
+            if known
+            else web.Response(body=body, content_type="image/jpeg")
+        )
+        response.etag = tag
+        response.headers["Cache-Control"] = "private, no-cache"
+        return response
 
     async def _async_make(
-        self, entry_id: str, channel: int, window: tuple[str, str]
+        self, coordinator, channel: int, window: tuple[str, str]
     ) -> bytes | None:
-        entry = self.hass.config_entries.async_get_entry(entry_id)
-        if entry is None or entry.domain != DOMAIN:
-            return None
-        coordinator = entry_coordinators(entry).get(channel)
-        if coordinator is None:
-            return None
         client = coordinator.client
         try:
             records = await client.async_find_clip_stills(channel, *window)

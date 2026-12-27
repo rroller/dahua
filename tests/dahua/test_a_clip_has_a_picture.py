@@ -490,7 +490,6 @@ async def test_the_picture_is_served_small(hass, served, hass_client):
     body = await answer.read()
     assert _size(body) == (480, 271)
     assert len(body) < len(big) / 4
-    assert answer.headers["Cache-Control"] == "private, max-age=86400"
 
 
 async def test_the_device_is_asked_for_that_clip_on_that_channel(
@@ -776,6 +775,196 @@ async def test_a_picture_looked_at_again_is_the_last_to_go(
     await client.get(_path(entry, start=starts[0]))
 
     assert len(device.finds) == 3
+
+
+# --- a kept picture belongs to the camera it came from -----------------------
+# The review of #1337: kept by entry and channel alone, a picture outlived the
+# camera behind them, here and in the browser. Each of these starts with the
+# picture already kept, because a first request always asked the device.
+
+START = "2026_12_27_07_02_40"
+
+
+def _channel(device):
+    return types.SimpleNamespace(client=device)
+
+
+async def _warm(hass, hass_client, colour=BLUE):
+    """An entry whose picture has been served once, and so is kept."""
+    device = _Device([S40], {P40: _jpeg(colour=colour)})
+    entry = _entry(hass, device)
+    client = await hass_client()
+    answer = await client.get(_path(entry))
+    assert answer.status == 200
+    assert list(hass.data[DATA_THUMBNAILS]) == [(entry.entry_id, 3, START)]
+    return entry, device, client, answer
+
+
+async def test_a_kept_picture_is_not_served_once_its_entry_has_unloaded(
+    hass, served, hass_client
+):
+    entry, device, client, _ = await _warm(hass, hass_client)
+
+    # What Home Assistant does to an entry as it unloads.
+    del entry.runtime_data
+
+    assert (await client.get(_path(entry))).status == 404
+    assert not hass.data[DATA_THUMBNAILS]
+    assert len(device.finds) == 1
+
+
+async def test_a_kept_picture_is_not_served_for_a_camera_put_in_its_place(
+    hass, served, hass_client
+):
+    """The same entry and channel after a reload, on a device with no pictures."""
+    entry, old, client, _ = await _warm(hass, hass_client)
+    bare = _Device([])
+    entry.runtime_data = {3: _channel(bare)}
+
+    assert (await client.get(_path(entry))).status == 404
+    assert not hass.data[DATA_THUMBNAILS]
+    assert len(bare.finds) == 1 and len(old.finds) == 1
+
+
+async def test_the_camera_put_in_its_place_shows_its_own_picture(
+    hass, served, hass_client
+):
+    entry, old, client, _ = await _warm(hass, hass_client, colour=BLUE)
+    new = _Device([S40], {P40: _jpeg(colour=RED)})
+    entry.runtime_data = {3: _channel(new)}
+
+    answer = await client.get(_path(entry))
+
+    assert answer.status == 200
+    assert _near(_colour(await answer.read()), RED)
+    assert new.gets == [P40] and old.gets == [P40]
+
+
+async def test_a_channel_that_is_being_unloaded_is_not_served(
+    hass, served, hass_client
+):
+    """Retired is set as the unload begins, while the entry still holds it."""
+    entry, device, client, _ = await _warm(hass, hass_client)
+    entry.runtime_data[3].retired = True
+
+    assert (await client.get(_path(entry))).status == 404
+    assert not hass.data[DATA_THUMBNAILS]
+    assert len(device.finds) == 1
+
+
+async def test_a_lookup_that_comes_back_after_a_reload_is_not_shown_or_kept(
+    hass, served, hass_client
+):
+    asked, release = asyncio.Event(), asyncio.Event()
+
+    class _Slow(_Device):
+        async def async_get_clip_still(self, path):
+            asked.set()
+            await release.wait()
+            return await super().async_get_clip_still(path)
+
+    old = _Slow([S40], {P40: _jpeg(colour=BLUE)})
+    entry = _entry(hass, old)
+    client = await hass_client()
+    waiting = asyncio.ensure_future(client.get(_path(entry)))
+    await asked.wait()
+
+    new = _Device([S40], {P40: _jpeg(colour=RED)})
+    entry.runtime_data = {3: _channel(new)}
+    release.set()
+
+    assert (await waiting).status == 404
+    assert old.gets == [P40]
+    assert not hass.data[DATA_THUMBNAILS]
+    after = await client.get(_path(entry))
+    assert _near(_colour(await after.read()), RED)
+
+
+async def test_forgetting_an_entry_drops_its_pictures_and_no_others(
+    hass, served, hass_client
+):
+    entry, _, client, _ = await _warm(hass, hass_client)
+    other = _entry(hass, _Device([S40], {P40: _jpeg()}))
+    assert (await client.get(_path(other))).status == 200
+
+    ct.async_forget_entry(hass, entry.entry_id)
+
+    assert list(hass.data[DATA_THUMBNAILS]) == [(other.entry_id, 3, START)]
+
+
+async def test_an_entrys_pictures_are_dropped_when_it_unloads(
+    hass, served, hass_client, monkeypatch
+):
+    """Listened for once however many pictures are kept, and again once reloaded."""
+    entry = _entry(hass, _Device([S40], {P40: _jpeg()}))
+    heard = []
+    monkeypatch.setattr(entry, "async_on_unload", heard.append)
+    client = await hass_client()
+    for start in (START, "2026_12_27_07_02_41"):
+        assert (await client.get(_path(entry, start=start))).status == 200
+    assert len(hass.data[DATA_THUMBNAILS]) == 2
+    assert len(heard) == 1
+
+    heard[0]()
+
+    assert not hass.data[DATA_THUMBNAILS]
+    assert (await client.get(_path(entry))).status == 200
+    assert len(heard) == 2
+
+
+async def test_the_browser_is_made_to_ask_every_time(hass, served, hass_client):
+    """A copy it may use without asking cannot be taken back when the camera goes."""
+    _, _, _, answer = await _warm(hass, hass_client)
+
+    assert answer.headers["Cache-Control"] == "private, no-cache"
+    assert answer.headers["ETag"] == '"{0}"'.format(ct.picture_tag(await answer.read()))
+
+
+def test_two_pictures_do_not_share_a_tag():
+    assert ct.picture_tag(_jpeg(colour=BLUE)) != ct.picture_tag(_jpeg(colour=RED))
+
+
+async def test_a_browser_that_has_the_picture_is_told_so_and_sent_nothing(
+    hass, served, hass_client
+):
+    entry, device, client, answer = await _warm(hass, hass_client)
+    theirs = {"If-None-Match": answer.headers["ETag"]}
+
+    again = await client.get(_path(entry), headers=theirs)
+
+    assert again.status == 304
+    assert await again.read() == b""
+    assert again.headers["ETag"] == answer.headers["ETag"]
+    assert again.headers["Cache-Control"] == "private, no-cache"
+    assert len(device.finds) == 1
+
+
+async def test_a_browser_holding_the_old_cameras_picture_is_sent_the_new_one(
+    hass, served, hass_client
+):
+    entry, _, client, answer = await _warm(hass, hass_client, colour=BLUE)
+    theirs = {"If-None-Match": answer.headers["ETag"]}
+    entry.runtime_data = {3: _channel(_Device([S40], {P40: _jpeg(colour=RED)}))}
+
+    again = await client.get(_path(entry), headers=theirs)
+
+    assert again.status == 200
+    assert _near(_colour(await again.read()), RED)
+    assert again.headers["ETag"] != answer.headers["ETag"]
+
+
+@pytest.mark.parametrize("gone", ["unloaded", "replaced"])
+async def test_a_browser_holding_the_old_cameras_picture_is_told_there_is_none(
+    hass, served, hass_client, gone
+):
+    entry, _, client, answer = await _warm(hass, hass_client)
+    theirs = {"If-None-Match": answer.headers["ETag"]}
+    if gone == "unloaded":
+        del entry.runtime_data
+    else:
+        entry.runtime_data = {3: _channel(_Device([]))}
+
+    assert (await client.get(_path(entry), headers=theirs)).status == 404
 
 
 async def test_it_is_not_served_to_somebody_not_logged_in(
