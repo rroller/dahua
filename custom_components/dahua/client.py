@@ -68,6 +68,11 @@ TIMEOUT_SECONDS = 20
 # recording a file per event has thousands (#1265).
 FIND_RECORDINGS_TIMEOUT_SECONDS = 60
 
+# The most pictures read for one clip's thumbnail. A recorder was measured to
+# keep one a second, and the finder's cap drops the oldest, which is the one
+# wanted: so this is well over the seconds asked about.
+CLIP_STILLS_PER_LOOKUP = 100
+
 # How long before a request's own deadline the RPC2 fallback inside it gives up.
 #
 # The fallback runs inside the request's `asyncio.timeout`, so without a deadline
@@ -2396,6 +2401,13 @@ class DahuaClient:
     # own client and a reload builds new ones, so a reload asks again: an
     # account given more rights gets its setting back without a restart.
     _motion_detect_refused = False
+
+    # The one session the lookups of clips' pictures share while any is under
+    # way, how many are, and the lock they take turns on. See
+    # `async_find_clip_stills`. Class level defaults for the reason above.
+    _clip_stills_rpc2 = None
+    _clip_stills_waiting = 0
+    _clip_stills_lock = None
 
     def __init__(
         self,
@@ -7513,6 +7525,82 @@ class DahuaClient:
                     await rpc2.logout()
             except Exception:  # pylint: disable=broad-except
                 _LOGGER.debug("RPC2 logout failed after mediaFileFind", exc_info=True)
+
+    async def async_find_clip_stills(
+        self, channel: int, start_time: str, end_time: str
+    ) -> list[dict]:
+        """List the still pictures a device holds between two times (#1316).
+
+        The same finder as `async_find_recordings`, asked for `jpg`. Measured on
+        a DHI-NVR5464: it lists one picture for every second of footage on every
+        channel, two weeks back, whatever `Flags` says, and each record's
+        `FilePath` is what `async_get_clip_still` fetches.
+
+        A day of clips asks for a picture apiece, all at once, and a login for
+        each would be dozens in a second on a device that logs every one. So the
+        lookups that overlap share one session: it is opened by the first, each
+        takes its turn, and the last one out logs it off. Nothing is left open
+        between bursts, which is why `async_find_recordings` uses a session of
+        its own too.
+        """
+        lock = self._clip_stills_lock
+        if lock is None:
+            lock = self._clip_stills_lock = asyncio.Lock()
+        self._clip_stills_waiting += 1
+        try:
+            async with lock:
+                rpc2 = self._clip_stills_rpc2
+                if rpc2 is None:
+                    rpc2 = self._clip_stills_rpc2 = DahuaRpc2Client(
+                        self._username,
+                        self._password,
+                        self._address,
+                        self._port,
+                        self._rtsp_port,
+                        self._rpc2_session(),
+                        self._use_https,
+                    )
+                try:
+                    async with asyncio.timeout(FIND_RECORDINGS_TIMEOUT_SECONDS):
+                        return await rpc2.async_find_recordings(
+                            channel,
+                            start_time,
+                            end_time,
+                            max_results=CLIP_STILLS_PER_LOOKUP,
+                            types=("jpg",),
+                        )
+                except BaseException:
+                    # Whatever went wrong may have been the session. The next
+                    # lookup starts one of its own rather than inherit it.
+                    self._clip_stills_rpc2 = None
+                    await self._async_clip_stills_logout(rpc2)
+                    raise
+        finally:
+            self._clip_stills_waiting -= 1
+            if not self._clip_stills_waiting:
+                rpc2, self._clip_stills_rpc2 = self._clip_stills_rpc2, None
+                if rpc2 is not None:
+                    await self._async_clip_stills_logout(rpc2)
+
+    @staticmethod
+    async def _async_clip_stills_logout(rpc2: DahuaRpc2Client) -> None:
+        try:
+            async with asyncio.timeout(5):
+                await rpc2.logout()
+        except Exception:  # pylint: disable=broad-except
+            _LOGGER.debug("RPC2 logout failed after a clip's picture", exc_info=True)
+
+    async def async_get_clip_still(self, file_path: str) -> bytes:
+        """Fetch one stored picture by the path the finder listed it under.
+
+        `RPC_Loadfile` takes the path as it stands after its own name. The path
+        holds square brackets, sent percent-encoded: measured on a DHI-NVR5464,
+        `.../07.02.40-07.02.40%5BR%5D%5B0@0%5D%5B0%5D.jpg` answered 200 with the
+        JPEG, 0.7 MB in 0.13 s.
+        """
+        return await self.get_bytes(
+            "/cgi-bin/RPC_Loadfile{0}".format(quote(file_path, safe="/@"))
+        )
 
     async def async_vto_call(self, room: str) -> dict:
         """Ring a room from this VTO, over RPC2, in a session of its own.

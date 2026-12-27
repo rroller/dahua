@@ -58,6 +58,8 @@ custom_components/dahua/
 ├── diagnostics.py          # The dump. Talks to no device; reports held state only
 ├── media_source.py         # Browse and play the recorder's clips
 ├── clip_player.py          # Serves a clip's video to the player, from its beginning
+├── clip_thumbnail.py       # Serves a clip's picture to the media browser: the first
+│                           #   still the device holds at or after its start, made small
 ├── flow_preview.py         # Serves one snapshot to the add dialog
 ├── audio.py                # Turns "play this" into bytes the speaker takes:
 │                           #   a URL or a file becomes A-law at 8 kHz. Knows

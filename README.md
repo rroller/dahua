@@ -1236,6 +1236,12 @@ leading UTF-8 byte-order marker are also accepted.
 Playback uses the device's RTSP `cam/playback` stream, which Home Assistant's `stream`
 integration turns into HLS, so nothing is downloaded to the Home Assistant host.
 
+Each clip is listed with a picture of what it holds, where the device keeps still
+pictures beside its footage: a DHI-NVR5464 was measured to keep one for every second
+it records. The picture is the first at or after the clip's start, fetched from the
+device when the clip scrolls into view and shown small. A device that keeps no
+pictures lists its clips as before, with an icon.
+
 Two things worth knowing:
 - Days are listed for the last two weeks whether or not each one has a recording, so an
   empty day opens to an empty folder. Dahua offers no quick "which days have footage"

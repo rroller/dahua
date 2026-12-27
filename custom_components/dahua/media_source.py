@@ -48,6 +48,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.dahua import entry_coordinators
 
 from .clip_player import async_play_clip
+from .clip_thumbnail import async_thumbnail_url, still_window, stills_in_order
 from .const import DOMAIN
 from .rpc2 import Rpc2MethodRefused
 
@@ -173,6 +174,9 @@ class DahuaMediaSource(MediaSource):
         super().__init__(DOMAIN)
         self.hass = hass
         self._clip_cache: dict[tuple[str, int, str], tuple[float, list[dict]]] = {}
+        # Whether the device holds a picture for a day's clips, beside the list
+        # of clips the answer was for. See `_has_pictures`.
+        self._pictures: dict[tuple[str, int, str], tuple[list[dict], bool]] = {}
 
     # -- resolve ------------------------------------------------------------
 
@@ -281,25 +285,35 @@ class DahuaMediaSource(MediaSource):
         self, entry_id: str, channel: int, day: str
     ) -> BrowseMediaSource:
         """The clips recorded on one day for one camera."""
-        records = await self._recordings(entry_id, channel, day)
-        children = [
-            BrowseMediaSource(
-                domain=DOMAIN,
-                identifier="FILE|{0}|{1}|{2}|{3}".format(
-                    entry_id,
-                    channel,
-                    _to_underscore(str(record.get("StartTime", ""))),
-                    _to_underscore(str(record.get("EndTime", ""))),
-                ),
-                media_class=MediaClass.VIDEO,
-                media_content_type=MediaType.VIDEO,
-                title=_clip_title(record),
-                can_play=True,
-                can_expand=False,
-            )
-            for record in records
+        listed = await self._recordings(entry_id, channel, day)
+        records = [
+            record
+            for record in listed
             if record.get("StartTime") and record.get("EndTime")
         ]
+        pictures = await self._has_pictures(entry_id, channel, day, listed, records)
+        children = []
+        for record in records:
+            start = _to_underscore(str(record["StartTime"]))
+            end = _to_underscore(str(record["EndTime"]))
+            children.append(
+                BrowseMediaSource(
+                    domain=DOMAIN,
+                    identifier="FILE|{0}|{1}|{2}|{3}".format(
+                        entry_id, channel, start, end
+                    ),
+                    media_class=MediaClass.VIDEO,
+                    media_content_type=MediaType.VIDEO,
+                    title=_clip_title(record),
+                    can_play=True,
+                    can_expand=False,
+                    thumbnail=(
+                        async_thumbnail_url(self.hass, entry_id, channel, start, end)
+                        if pictures
+                        else None
+                    ),
+                )
+            )
         return BrowseMediaSource(
             domain=DOMAIN,
             identifier="DAY|{0}|{1}|{2}".format(entry_id, channel, day),
@@ -324,6 +338,57 @@ class DahuaMediaSource(MediaSource):
     def _camera_name(self, entry_id: str, channel: int) -> str:
         coordinator = self._coordinator(entry_id, channel)
         return coordinator.get_device_name() if coordinator is not None else "Dahua"
+
+    async def _has_pictures(
+        self,
+        entry_id: str,
+        channel: int,
+        day: str,
+        listed: list[dict],
+        records: list[dict],
+    ) -> bool:
+        """Whether the device holds a picture for this day's clips (#1316).
+
+        Asked of the device, once for each list of clips it gave (`listed`, which
+        is the same list for as long as `_recordings` keeps it), about the newest
+        clip in it. A clip is given a thumbnail only when the answer is yes: the page
+        draws a clip without one as a film icon, and one whose picture cannot be
+        fetched as an empty tile, so offering pictures a device does not keep
+        would leave a day of clips looking worse than it does today.
+
+        Whatever goes wrong is a no. The clips are still listed.
+        """
+        key = (entry_id, channel, day)
+        known = self._pictures.get(key)
+        if known is not None and known[0] is listed:
+            return known[1]
+        found = False
+        coordinator = self._coordinator(entry_id, channel)
+        window = (
+            still_window(
+                _to_underscore(str(records[0]["StartTime"])),
+                _to_underscore(str(records[0]["EndTime"])),
+            )
+            if records
+            else None
+        )
+        if coordinator is not None and window is not None:
+            try:
+                found = bool(
+                    stills_in_order(
+                        await coordinator.client.async_find_clip_stills(
+                            channel, *window
+                        )
+                    )
+                )
+            except Exception:  # pylint: disable=broad-except
+                _LOGGER.debug(
+                    "Could not ask channel %s for a clip's picture",
+                    channel,
+                    exc_info=True,
+                )
+        self._pictures[key] = (listed, found)
+        return found
 
     async def _recordings(self, entry_id: str, channel: int, day: str) -> list[dict]:
         """A day's clips, newest first, from a short-lived cache."""
