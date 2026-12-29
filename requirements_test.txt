@@ -1,4 +1,4 @@
-pytest-homeassistant-custom-component==0.13.366
+pytest-homeassistant-custom-component==0.13.375
 pycares>=4.0.0,<6.0.0
 PyTurboJPEG
 # habluetooth 10 dropped habluetooth.util.recover_adapter, which the pin above still
