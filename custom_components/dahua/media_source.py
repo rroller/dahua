@@ -141,9 +141,18 @@ def _event_names(record: dict) -> str:
     return ", ".join(names)
 
 
+def _plays_from(record: dict) -> str:
+    """When to start a clip: once its person or vehicle came into view (#1316).
+
+    That is seconds before the recorder started the clip, and the footage of them is
+    in the recording before it. A recorder with none there plays what it has.
+    """
+    return str(record.get("SeenFrom") or record.get("StartTime") or "")
+
+
 def _clip_title(record: dict) -> str:
     """A clip's label: its time span, the kind of recording it is, and its event."""
-    start = str(record.get("StartTime", "") or "")
+    start = _plays_from(record)
     end = str(record.get("EndTime", "") or "")
     start_clock = start.split(" ", 1)[1] if " " in start else start
     end_clock = end.split(" ", 1)[1] if " " in end else end
@@ -300,13 +309,15 @@ class DahuaMediaSource(MediaSource):
                 BrowseMediaSource(
                     domain=DOMAIN,
                     identifier="FILE|{0}|{1}|{2}|{3}".format(
-                        entry_id, channel, start, end
+                        entry_id, channel, _to_underscore(_plays_from(record)), end
                     ),
                     media_class=MediaClass.VIDEO,
                     media_content_type=MediaType.VIDEO,
                     title=_clip_title(record),
                     can_play=True,
                     can_expand=False,
+                    # Of the clip's own start, where they are in view, and not of
+                    # the seconds before.
                     thumbnail=(
                         async_thumbnail_url(self.hass, entry_id, channel, start, end)
                         if pictures

@@ -7541,7 +7541,8 @@ class DahuaClient:
         "YYYY-MM-DD HH:MM:SS" form.
 
         A clip the recorder lists only as motion is named for the person or the
-        vehicle in it, where the recorder keeps a list of those (#1316).
+        vehicle in it, where the recorder keeps a list of those, and a clip of
+        either says in `SeenFrom` when they came into view (#1316).
         """
         session = self._rpc2_session()
         rpc2 = DahuaRpc2Client(
@@ -7572,10 +7573,11 @@ class DahuaClient:
     ) -> None:
         """Ask the recorder who was in its motion clips, and name them (#1316).
 
-        On the login the clips were listed with, and only where a clip says
-        motion and nothing more, so a recorder that names its clips itself is
-        asked nothing new. A device without the list refuses, and whatever goes
-        wrong leaves the clips as they were listed.
+        On the login the clips were listed with, and only where a clip was
+        recorded for motion, a person or a vehicle. A recorder that names its
+        clips itself is asked too, for when each came into view. A device without
+        the list refuses, and whatever goes wrong leaves the clips as they were
+        listed.
         """
         window = smart_motion_window(records)
         if window is None:
@@ -7586,7 +7588,7 @@ class DahuaClient:
         except Exception as exception:  # pylint: disable=broad-except
             _LOGGER.debug(
                 "%s did not list the people and vehicles on channel %s, so its "
-                "motion clips keep that name: %r",
+                "motion clips keep that name and start: %r",
                 self._address,
                 channel,
                 exception,

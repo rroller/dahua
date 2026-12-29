@@ -1220,6 +1220,12 @@ _SMART_MOTION_CODES = {
 # that began before the time asked for, even where it runs into the clip.
 _SMART_MOTION_LEAD = timedelta(minutes=5)
 
+# How long before a clip a detection may begin and still be what the clip opens on.
+# Measured on a DHI-NVR5464, the recorder's list has a person 10 or 11 seconds before
+# the event it reports, and the clip starts at the event: 9 to 11 seconds late, there
+# and on a DHI-NVR5216. One that began longer before was in view all along.
+_SEEN_BEFORE_CLIP = timedelta(seconds=15)
+
 _DAHUA_TIME = "%Y-%m-%d %H:%M:%S"
 
 
@@ -1234,14 +1240,16 @@ def _dahua_span(record: dict) -> tuple[datetime, datetime] | None:
         return None
 
 
-def _motion_only(records: list[dict]) -> list[tuple[datetime, datetime, dict]]:
-    """The clips recorded for motion that do not say what moved, oldest first."""
+def _motion_clips(records: list[dict]) -> list[tuple[datetime, datetime, dict]]:
+    """The clips recorded for motion, a person or a vehicle, oldest first."""
     clips = []
     for record in records:
         codes = record.get("Events")
-        if not isinstance(codes, list) or "VideoMotion" not in codes:
+        if not isinstance(codes, list):
             continue
-        if any(code in codes for code in _SMART_MOTION_CODES.values()):
+        if not any(
+            code in codes for code in ("VideoMotion", *_SMART_MOTION_CODES.values())
+        ):
             continue
         span = _dahua_span(record)
         if span is not None:
@@ -1250,8 +1258,8 @@ def _motion_only(records: list[dict]) -> list[tuple[datetime, datetime, dict]]:
 
 
 def smart_motion_window(records: list[dict]) -> tuple[str, str] | None:
-    """The times to ask a recorder about, or None where no clip needs a name."""
-    clips = _motion_only(records)
+    """The times to ask a recorder about, or None where no clip is for motion."""
+    clips = _motion_clips(records)
     if not clips:
         return None
     return (
@@ -1265,7 +1273,12 @@ def name_motion_clips(records: list[dict], detections: list[dict]) -> None:
 
     `VideoMotion` in a clip's `Events` gives way to the code for each kind seen
     while it ran. One that only touches the clip, ending the second it starts or
-    starting the second it ends, belongs to its neighbour.
+    starting the second it ends, belongs to its neighbour. A clip that already says
+    who was in it keeps what it says.
+
+    A clip starts when the event was reported, which is seconds after the person or
+    the vehicle came into view. Where the recorder's list says when that was, it is
+    put in the clip's `SeenFrom`, and never earlier than the end of the clip before.
     """
     waiting = []
     for detection in detections:
@@ -1275,7 +1288,8 @@ def name_motion_clips(records: list[dict], detections: list[dict]) -> None:
             waiting.append((*span, code))
     waiting.sort(reverse=True)
     running: list[tuple[datetime, datetime, str]] = []
-    for start, end, record in _motion_only(records):
+    before: datetime | None = None
+    for start, end, record in _motion_clips(records):
         # Clips come oldest first, so what ended before this one is done with.
         while waiting and waiting[-1][0] < end:
             running.append(waiting.pop())
@@ -1286,7 +1300,19 @@ def name_motion_clips(records: list[dict], detections: list[dict]) -> None:
             if began < end and (ended > start or began >= start)
         }
         names = [code for code in _SMART_MOTION_CODES.values() if code in inside]
-        if names:
+        named = any(code in record["Events"] for code in _SMART_MOTION_CODES.values())
+        if names and not named:
             record["Events"] = names + [
                 code for code in record["Events"] if code != "VideoMotion"
             ]
+        came = [
+            began
+            for began, ended, code in running
+            if start - _SEEN_BEFORE_CLIP <= began < start < ended
+            and code in record["Events"]
+        ]
+        if came:
+            seen_from = min(came) if before is None else max(min(came), before)
+            if seen_from < start:
+                record["SeenFrom"] = seen_from.strftime(_DAHUA_TIME)
+        before = end if before is None else max(before, end)
