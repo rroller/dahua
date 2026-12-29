@@ -1242,6 +1242,10 @@ it records. The picture is the first at or after the clip's start, fetched from 
 device when the clip scrolls into view and shown small. A device that keeps no
 pictures lists its clips as before, with an icon.
 
+An event clip says what it was recorded for. Some recorders store only "motion" for a
+person or a vehicle; where such a recorder also keeps its own list of the people and
+vehicles it saw (its web page calls it SMD search), the clip is named from that list.
+
 Two things worth knowing:
 - Days are listed for the last two weeks whether or not each one has a recording, so an
   empty day opens to an empty folder. Dahua offers no quick "which days have footage"

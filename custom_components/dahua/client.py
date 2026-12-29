@@ -37,6 +37,7 @@ from .const import (
     VIDEO_IMAGE_CONTROL_TABLE,
     VIDEO_IMAGE_CONTROL_TABLES,
 )
+from .dahua_utils import name_motion_clips, smart_motion_window
 from .dhip import DhipLoginRefused, DhipTransport
 from .digest import DigestAuth
 from .ivs import ivs_rule_index
@@ -67,6 +68,9 @@ TIMEOUT_SECONDS = 20
 # Listing a day's recordings is one request per hundred files, and a camera
 # recording a file per event has thousands (#1265).
 FIND_RECORDINGS_TIMEOUT_SECONDS = 60
+# How long the clips of a day wait to be told which of them show a person or a
+# vehicle (#1316). They are listed without it when it does not come.
+SMART_MOTION_TIMEOUT_SECONDS = 15
 
 # The most pictures read for one clip's thumbnail. A recorder was measured to
 # keep one a second, and the finder's cap drops the oldest, which is the one
@@ -7535,6 +7539,9 @@ class DahuaClient:
         keepalive behind for a user who never turned RPC2 on. `channel` is
         0-based (the finder's own convention); the times are Dahua's
         "YYYY-MM-DD HH:MM:SS" form.
+
+        A clip the recorder lists only as motion is named for the person or the
+        vehicle in it, where the recorder keeps a list of those (#1316).
         """
         session = self._rpc2_session()
         rpc2 = DahuaRpc2Client(
@@ -7548,15 +7555,44 @@ class DahuaClient:
         )
         try:
             async with asyncio.timeout(FIND_RECORDINGS_TIMEOUT_SECONDS):
-                return await rpc2.async_find_recordings(
+                records = await rpc2.async_find_recordings(
                     channel, start_time, end_time, max_results
                 )
+            await self._async_name_motion_clips(rpc2, channel, records)
+            return records
         finally:
             try:
                 async with asyncio.timeout(5):
                     await rpc2.logout()
             except Exception:  # pylint: disable=broad-except
                 _LOGGER.debug("RPC2 logout failed after mediaFileFind", exc_info=True)
+
+    async def _async_name_motion_clips(
+        self, rpc2: DahuaRpc2Client, channel: int, records: list[dict]
+    ) -> None:
+        """Ask the recorder who was in its motion clips, and name them (#1316).
+
+        On the login the clips were listed with, and only where a clip says
+        motion and nothing more, so a recorder that names its clips itself is
+        asked nothing new. A device without the list refuses, and whatever goes
+        wrong leaves the clips as they were listed.
+        """
+        window = smart_motion_window(records)
+        if window is None:
+            return
+        try:
+            async with asyncio.timeout(SMART_MOTION_TIMEOUT_SECONDS):
+                detections = await rpc2.async_find_smart_motion(channel, *window)
+        except Exception as exception:  # pylint: disable=broad-except
+            _LOGGER.debug(
+                "%s did not list the people and vehicles on channel %s, so its "
+                "motion clips keep that name: %r",
+                self._address,
+                channel,
+                exception,
+            )
+            return
+        name_motion_clips(records, detections)
 
     async def async_find_clip_stills(
         self, channel: int, start_time: str, end_time: str
