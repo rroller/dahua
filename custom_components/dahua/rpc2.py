@@ -4,6 +4,7 @@ Dahua RPC2 API Client
 Auth taken and modified and added to, from https://gist.github.com/gxfxyz/48072a72be3a169bc43549e676713201
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -28,6 +29,9 @@ FIND_RECORDINGS_MAX_FILES = 5000
 # The same two bounds for a recorder's own list of people and vehicles (#1316).
 FIND_DETECTIONS_PAGE = 100
 FIND_DETECTIONS_MAX = 5000
+# How long to wait for that search to be ended. The caller's own time limit may
+# already have run out by then, and it only cuts in once.
+STOP_DETECTIONS_TIMEOUT_SECONDS = 5
 
 # What `mediaFileFind.findFile` is refused with when the window holds no files.
 # Measured on a DHI-NVR5464 for a day in the past and one in the future, and
@@ -920,11 +924,12 @@ class DahuaRpc2Client:
             ]
         finally:
             try:
-                await self.request(
-                    method="SmdDataFinder.stopFind",
-                    params={"Token": token},
-                    verify_result=False,
-                )
+                async with asyncio.timeout(STOP_DETECTIONS_TIMEOUT_SECONDS):
+                    await self.request(
+                        method="SmdDataFinder.stopFind",
+                        params={"Token": token},
+                        verify_result=False,
+                    )
             except Exception:  # pylint: disable=broad-except
                 _LOGGER.debug("RPC2 SmdDataFinder.stopFind failed", exc_info=True)
 

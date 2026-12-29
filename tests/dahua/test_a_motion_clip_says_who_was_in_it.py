@@ -19,7 +19,7 @@ from custom_components.dahua import rpc2 as rpc2_module
 from custom_components.dahua.client import DahuaClient
 from custom_components.dahua.dahua_utils import name_motion_clips, smart_motion_window
 from custom_components.dahua.media_source import _clip_title
-from custom_components.dahua.rpc2 import Rpc2MethodRefused
+from custom_components.dahua.rpc2 import DahuaRpc2Client, Rpc2MethodRefused
 
 from .test_rpc2_find_recordings import _client as _rpc2_client
 
@@ -332,3 +332,77 @@ async def test_the_clips_are_listed_whatever_becomes_of_the_names(
     assert recorder.calls[-1] == "logout"
     (line,) = [r for r in caplog.records if "keep that name" in r.getMessage()]
     assert line.levelno == logging.DEBUG
+
+
+class _Stalling(DahuaRpc2Client):
+    """The real search, on a recorder that lists its clips and then goes quiet."""
+
+    def __init__(self):
+        super().__init__("u", "p", "nvr", 80, 554, None)
+        self._session_id = "s1"
+        self.methods = []
+        self.stopping = asyncio.Event()
+
+    async def request(self, method, **kwargs):
+        self.methods.append(method)
+        if method == "SmdDataFinder.startFind":
+            return {"result": True, "params": {"Token": 11}}
+        if method == "SmdDataFinder.stopFind":
+            self.stopping.set()
+        await asyncio.Event().wait()
+
+    async def async_find_recordings(self, *args):
+        return [_clip("12:00:00", "12:00:30")]
+
+    async def logout(self):
+        self.methods.append("logout")
+
+
+ASKED = ["SmdDataFinder.startFind", "SmdDataFinder.doFind", "SmdDataFinder.stopFind"]
+
+
+async def test_a_recorder_that_goes_quiet_does_not_hold_up_the_clips(monkeypatch):
+    # The lookup's own limit is spent by the time the search is ended, so ending
+    # it needs one too.
+    monkeypatch.setattr(client_module, "SMART_MOTION_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(rpc2_module, "STOP_DETECTIONS_TIMEOUT_SECONDS", 0.05)
+    recorder = _Stalling()
+
+    async with asyncio.timeout(3):
+        titles = await _browse(monkeypatch, recorder)
+
+    assert titles == ["12:00:00 - 12:00:30  Event: motion"]
+    assert recorder.methods == [*ASKED, "logout"]
+
+
+async def test_a_browse_that_is_called_off_stays_called_off(monkeypatch):
+    monkeypatch.setattr(client_module, "SMART_MOTION_TIMEOUT_SECONDS", 0.05)
+    recorder = _Stalling()
+    browse = asyncio.create_task(_browse(monkeypatch, recorder))
+    async with asyncio.timeout(3):
+        await recorder.stopping.wait()
+
+        browse.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await browse
+    assert recorder.methods == [*ASKED, "logout"]
+
+
+async def test_calling_off_the_end_of_a_finished_search_is_not_lost():
+    recorder = _Stalling()
+
+    async def answers(method, **kwargs):
+        if method == "SmdDataFinder.doFind":
+            return EMPTY_PAGE
+        return await _Stalling.request(recorder, method, **kwargs)
+
+    recorder.request = answers
+    search = asyncio.create_task(recorder.async_find_smart_motion(3, "from", "to"))
+    async with asyncio.timeout(3):
+        await recorder.stopping.wait()
+
+        search.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await search
