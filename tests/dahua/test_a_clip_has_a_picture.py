@@ -290,6 +290,21 @@ async def test_each_clip_is_given_the_path_that_serves_its_picture():
     ]
 
 
+async def test_a_clip_that_starts_early_keeps_the_picture_of_its_own_start():
+    # Played from when they came into view, and pictured where the event was.
+    seen = {**CLIP_NEW, "SeenFrom": "2026-12-27 07:02:30"}
+    source, _hass, asked = _browser([seen, CLIP_OLD], [S40])
+
+    clips = await _clips(source)
+
+    assert clips[0].identifier == "FILE|E|3|2026_12_27_07_02_30|2026_12_27_07_02_52"
+    assert clips[0].title.startswith("07:02:30 - 07:02:52")
+    assert clips[0].thumbnail == (
+        "/api/dahua/clip_thumbnail/E/3/2026_12_27_07_02_40/2026_12_27_07_02_52"
+    )
+    assert asked == [(3, "2026-12-27 07:02:40", "2026-12-27 07:02:52")]
+
+
 async def test_the_path_handed_out_is_the_path_the_view_serves():
     made = thumbnail_url("E", 3, "2026_12_27_07_02_40", "2026_12_27_07_02_52")
     pattern = ct.DahuaClipThumbnailView.url

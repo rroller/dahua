@@ -18,7 +18,7 @@ from custom_components.dahua import client as client_module
 from custom_components.dahua import rpc2 as rpc2_module
 from custom_components.dahua.client import DahuaClient
 from custom_components.dahua.dahua_utils import name_motion_clips, smart_motion_window
-from custom_components.dahua.media_source import _clip_title
+from custom_components.dahua.media_source import _clip_title, _plays_from
 from custom_components.dahua.rpc2 import DahuaRpc2Client, Rpc2MethodRefused
 
 from .test_rpc2_find_recordings import _client as _rpc2_client
@@ -126,7 +126,6 @@ def test_a_clip_that_is_not_plain_motion_keeps_what_it_says(events):
     name_motion_clips([clip], [_seen("12:00:10", "12:00:20", "smdTypeVehicle")])
 
     assert clip == before
-    assert smart_motion_window([clip]) is None
 
 
 def test_another_event_on_the_clip_is_kept():
@@ -135,6 +134,15 @@ def test_another_event_on_the_clip_is_kept():
     name_motion_clips([clip], [_seen("12:00:10", "12:00:20")])
 
     assert _clip_title(clip) == "12:00:00 - 12:00:30  Event: person, line crossing"
+
+
+@pytest.mark.parametrize("events", [["CrossRegionDetection"], [], None])
+def test_a_clip_of_something_else_is_not_asked_about(events):
+    assert smart_motion_window([{"Events": events, **_clip_times()}]) is None
+
+
+def _clip_times():
+    return {"StartTime": _at("12:00:00"), "EndTime": _at("12:00:30")}
 
 
 def test_the_window_covers_the_motion_clips_and_the_minutes_before():
@@ -146,7 +154,81 @@ def test_the_window_covers_the_motion_clips_and_the_minutes_before():
         {"Events": ["VideoMotion"], "StartTime": "?", "EndTime": "?"},
     ]
 
-    assert smart_motion_window(clips) == (_at("11:55:00"), _at("14:00:30"))
+    assert smart_motion_window(clips) == (_at("08:55:00"), _at("14:00:30"))
+
+
+# --- when they came into view ------------------------------------------------------
+
+
+@pytest.mark.parametrize("events", [("VideoMotion",), (HUMAN,), (HUMAN, "VideoMotion")])
+def test_a_clip_starts_when_the_person_came_into_view(events):
+    # The times are the ones a DHI-NVR5216 is reported to give.
+    clip = _clip("09:15:12", "09:15:53", *events)
+
+    name_motion_clips([clip], [_seen("09:15:01", "09:15:23")])
+
+    assert clip["SeenFrom"] == _at("09:15:01")
+    assert clip["StartTime"] == _at("09:15:12")
+    assert _clip_title(clip).startswith("09:15:01 - 09:15:53  Event: person")
+
+
+@pytest.mark.parametrize(
+    ("detections", "seen_from"),
+    [
+        # Seen first by the earliest of them.
+        ([_seen("11:59:55", "12:00:09"), _seen("11:59:50", "12:00:05")], "11:59:50"),
+        ([_seen("11:59:45", "12:00:05")], "11:59:45"),
+        # In view long before, so the clip did not open late on them.
+        ([_seen("11:59:44", "12:00:05")], None),
+        # A later one still counts.
+        ([_seen("11:30:00", "12:00:05"), _seen("11:59:52", "12:00:09")], "11:59:52"),
+        # Not before the clip, or not in it.
+        ([_seen("12:00:00", "12:00:05")], None),
+        ([_seen("12:00:03", "12:00:05")], None),
+        ([_seen("11:59:50", "12:00:00")], None),
+        ([_seen("11:59:50", "11:59:58")], None),
+        # Something else than the clip says it is of.
+        ([_seen("11:59:50", "12:00:05", "smdTypeVehicle")], None),
+        ([], None),
+    ],
+)
+def test_how_early_a_clip_starts(detections, seen_from):
+    clip = _clip("12:00:00", "12:00:30", HUMAN)
+
+    name_motion_clips([clip], detections)
+
+    assert clip.get("SeenFrom") == (seen_from and _at(seen_from))
+
+
+@pytest.mark.parametrize(
+    ("ended", "seen_from"),
+    [("11:59:40", "11:59:50"), ("11:59:55", "11:59:55"), ("12:00:00", None)],
+)
+def test_a_clip_does_not_start_inside_the_one_before(ended, seen_from):
+    clip = _clip("12:00:00", "12:00:30")
+    earlier = _clip("11:59:20", ended)
+
+    name_motion_clips([clip, earlier], [_seen("11:59:50", "12:00:05")])
+
+    assert clip.get("SeenFrom") == (seen_from and _at(seen_from))
+    assert "SeenFrom" not in earlier
+
+
+@pytest.mark.parametrize(
+    ("known_from", "seen_from"),
+    [
+        ("11:59:40", "11:59:50"),
+        ("11:59:55", "11:59:55"),
+        ("12:00:00", None),
+        ("12:00:10", None),
+    ],
+)
+def test_a_clip_does_not_start_before_the_list_does(known_from, seen_from):
+    clip = _clip("12:00:00", "12:00:30")
+
+    name_motion_clips([clip], [_seen("11:59:50", "12:00:05")], _at(known_from))
+
+    assert clip.get("SeenFrom") == (seen_from and _at(seen_from))
 
 
 # --- the recorder's list, over RPC2 ------------------------------------------------
@@ -300,11 +382,71 @@ async def test_a_motion_clip_is_listed_as_a_person_on_the_same_login(monkeypatch
     ]
 
 
-@pytest.mark.parametrize("events", [("SmartMotionHuman",), ("CrossLineDetection",)])
-async def test_a_recorder_that_names_its_clips_is_asked_nothing_new(
-    monkeypatch, events
+class _TwoDays(_Recorder):
+    """A recorder that lists what lies in the times it is asked about."""
+
+    async def async_find_recordings(self, channel, start, end, max_results):
+        found = [c for c in self.clips if start <= c["StartTime"] <= end]
+        return copy.deepcopy(found[-max_results:])
+
+
+def _between(record, start, end):
+    return {**record, "StartTime": start, "EndTime": end}
+
+
+async def _list(monkeypatch, recorder, day, **limit):
+    monkeypatch.setattr(client_module, "DahuaRpc2Client", lambda *a, **k: recorder)
+    monkeypatch.setattr(DahuaClient, "_rpc2_session", lambda self: object())
+    client = DahuaClient("u", "p", "nvr", 80, 554, object())
+    records = await client.async_find_recordings(
+        3, day + " 00:00:00", day + " 23:59:59", **limit
+    )
+    return [_plays_from(record) for record in records]
+
+
+async def test_a_day_does_not_begin_with_the_end_of_the_day_before(monkeypatch):
+    first, second = "2026-12-28", "2026-12-29"
+    recorder = _TwoDays(
+        [
+            _between(_clip("", ""), first + " 23:59:20", first + " 23:59:59"),
+            _between(_clip("", ""), second + " 00:00:05", second + " 00:00:30"),
+        ],
+        [_between(_seen("", ""), first + " 23:59:55", second + " 00:00:12")],
+    )
+
+    assert await _list(monkeypatch, recorder, first) == [first + " 23:59:20"]
+    assert await _list(monkeypatch, recorder, second) == [second + " 00:00:00"]
+
+
+@pytest.mark.parametrize(
+    ("limit", "starts"),
+    [
+        # All three listed: the second is held back by the first, the third is not.
+        (4, ["12:00:00", "12:00:30", "12:01:10"]),
+        # Cut: the clip before the first one left is not in the list.
+        (2, ["12:00:35", "12:01:10"]),
+        (1, ["12:01:20"]),
+    ],
+)
+async def test_the_first_clip_of_a_cut_list_starts_where_it_did(
+    monkeypatch, limit, starts
 ):
-    recorder = _Recorder([_clip("12:00:00", "12:00:30", *events)], [])
+    recorder = _TwoDays(
+        [
+            _clip("12:00:00", "12:00:30"),
+            _clip("12:00:35", "12:00:50"),
+            _clip("12:01:20", "12:01:40"),
+        ],
+        [_seen("12:00:25", "12:00:40"), _seen("12:01:10", "12:01:30")],
+    )
+
+    played = await _list(monkeypatch, recorder, "2026-12-28", max_results=limit)
+
+    assert played == [_at(start) for start in starts]
+
+
+async def test_a_recorder_with_no_motion_clips_is_asked_nothing_new(monkeypatch):
+    recorder = _Recorder([_clip("12:00:00", "12:00:30", "CrossLineDetection")], [])
 
     await _browse(monkeypatch, recorder)
 
