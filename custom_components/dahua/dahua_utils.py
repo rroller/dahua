@@ -5,6 +5,7 @@ Various utilities for Dahua cameras
 import json
 import logging
 import re
+from datetime import datetime, timedelta
 
 
 def describe_write_refusal(exception) -> str:
@@ -1206,3 +1207,86 @@ def _firmware_numbers(version: str | None) -> tuple[int, ...]:
     if not version:
         return ()
     return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+# How a recorder's own list of detections names what it saw, and the event code
+# that says the same (#1316). The order is the order a clip's title gives them.
+_SMART_MOTION_CODES = {
+    "smdTypeHuman": "SmartMotionHuman",
+    "smdTypeVehicle": "SmartMotionVehicle",
+}
+
+# How long before the first clip to look for detections. A recorder leaves out one
+# that began before the time asked for, even where it runs into the clip.
+_SMART_MOTION_LEAD = timedelta(minutes=5)
+
+_DAHUA_TIME = "%Y-%m-%d %H:%M:%S"
+
+
+def _dahua_span(record: dict) -> tuple[datetime, datetime] | None:
+    """When a clip or a detection began and ended, or None where it does not say."""
+    try:
+        return (
+            datetime.strptime(record["StartTime"], _DAHUA_TIME),
+            datetime.strptime(record["EndTime"], _DAHUA_TIME),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _motion_only(records: list[dict]) -> list[tuple[datetime, datetime, dict]]:
+    """The clips recorded for motion that do not say what moved, oldest first."""
+    clips = []
+    for record in records:
+        codes = record.get("Events")
+        if not isinstance(codes, list) or "VideoMotion" not in codes:
+            continue
+        if any(code in codes for code in _SMART_MOTION_CODES.values()):
+            continue
+        span = _dahua_span(record)
+        if span is not None:
+            clips.append((*span, record))
+    return sorted(clips, key=lambda clip: clip[0])
+
+
+def smart_motion_window(records: list[dict]) -> tuple[str, str] | None:
+    """The times to ask a recorder about, or None where no clip needs a name."""
+    clips = _motion_only(records)
+    if not clips:
+        return None
+    return (
+        (clips[0][0] - _SMART_MOTION_LEAD).strftime(_DAHUA_TIME),
+        max(end for _start, end, _record in clips).strftime(_DAHUA_TIME),
+    )
+
+
+def name_motion_clips(records: list[dict], detections: list[dict]) -> None:
+    """Say person or vehicle on the motion clips that hold one (#1316).
+
+    `VideoMotion` in a clip's `Events` gives way to the code for each kind seen
+    while it ran. One that only touches the clip, ending the second it starts or
+    starting the second it ends, belongs to its neighbour.
+    """
+    waiting = []
+    for detection in detections:
+        code = _SMART_MOTION_CODES.get(str(detection.get("Type")))
+        span = _dahua_span(detection)
+        if code and span is not None:
+            waiting.append((*span, code))
+    waiting.sort(reverse=True)
+    running: list[tuple[datetime, datetime, str]] = []
+    for start, end, record in _motion_only(records):
+        # Clips come oldest first, so what ended before this one is done with.
+        while waiting and waiting[-1][0] < end:
+            running.append(waiting.pop())
+        running = [seen for seen in running if seen[1] >= start]
+        inside = {
+            code
+            for began, ended, code in running
+            if began < end and (ended > start or began >= start)
+        }
+        names = [code for code in _SMART_MOTION_CODES.values() if code in inside]
+        if names:
+            record["Events"] = names + [
+                code for code in record["Events"] if code != "VideoMotion"
+            ]

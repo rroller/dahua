@@ -25,6 +25,9 @@ _PARAMS_UNSET = object()
 # seventeen seconds for a day.
 FIND_RECORDINGS_PAGE = 64
 FIND_RECORDINGS_MAX_FILES = 5000
+# The same two bounds for a recorder's own list of people and vehicles (#1316).
+FIND_DETECTIONS_PAGE = 100
+FIND_DETECTIONS_MAX = 5000
 
 # What `mediaFileFind.findFile` is refused with when the window holds no files.
 # Measured on a DHI-NVR5464 for a day in the past and one in the future, and
@@ -855,6 +858,75 @@ class DahuaRpc2Client:
             params={"name": "LeLensMask", "table": [entry], "options": []},
         )
         _LOGGER.debug("RPC2 LeLensMask set to Enable=%s", enabled)
+
+    async def async_find_smart_motion(
+        self, channel: int, start_time: str, end_time: str
+    ) -> list[dict]:
+        """List the people and vehicles a recorder saw between two times (#1316).
+
+        The list behind the recorder's own SMD search page. Measured on a
+        DHI-NVR5464: each entry is Channel, StartTime, EndTime and a Type of
+        `smdTypeHuman` or `smdTypeVehicle`. `channel` is 0-based and the times
+        are Dahua's "YYYY-MM-DD HH:MM:SS".
+
+        - A day with none answers a count of 0 and then an empty page.
+        - A page asked for past the end is refused, with the code a device gives
+          for anything it will not explain. So a refusal after some entries is
+          the end of the list, and one before any is raised.
+        - An entry that began before `start_time` is left out, even one still
+          running then.
+        """
+        if not self._session_id:
+            await self.login()
+        made = await self.request(
+            method="SmdDataFinder.startFind",
+            params={
+                "Condition": {
+                    "StartTime": start_time,
+                    "EndTime": end_time,
+                    "Order": "descOrder",
+                    "SmdType": ["smdTypeHuman", "smdTypeVehicle"],
+                    "Channels": [channel],
+                }
+            },
+        )
+        token = (made.get("params") or {}).get("Token")
+        if token is None:
+            raise ConnectionError("Dahua RPC2 SmdDataFinder.startFind gave no token")
+        found: list[dict] = []
+        try:
+            while len(found) < FIND_DETECTIONS_MAX:
+                try:
+                    got = await self.request(
+                        method="SmdDataFinder.doFind",
+                        params={
+                            "Token": token,
+                            "Offset": len(found),
+                            "Count": FIND_DETECTIONS_PAGE,
+                        },
+                    )
+                except Rpc2MethodRefused:
+                    if found:
+                        break
+                    raise
+                page = (got.get("params") or {}).get("SmdInfo")
+                if not page:
+                    break
+                found.extend(page)
+            return [
+                info
+                for info in found
+                if isinstance(info, dict) and info.get("Channel", channel) == channel
+            ]
+        finally:
+            try:
+                await self.request(
+                    method="SmdDataFinder.stopFind",
+                    params={"Token": token},
+                    verify_result=False,
+                )
+            except Exception:  # pylint: disable=broad-except
+                _LOGGER.debug("RPC2 SmdDataFinder.stopFind failed", exc_info=True)
 
     async def async_find_recordings(
         self,
