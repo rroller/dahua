@@ -7559,7 +7559,15 @@ class DahuaClient:
                 records = await rpc2.async_find_recordings(
                     channel, start_time, end_time, max_results
                 )
-            await self._async_name_motion_clips(rpc2, channel, records)
+            # A list cut at its limit has lost its oldest clips, so what came
+            # before the first one left is not known (#1316).
+            known_from = start_time
+            if len(records) >= max_results:
+                known_from = min(
+                    (str(record.get("StartTime") or "") for record in records),
+                    default=start_time,
+                )
+            await self._async_name_motion_clips(rpc2, channel, records, known_from)
             return records
         finally:
             try:
@@ -7569,7 +7577,11 @@ class DahuaClient:
                 _LOGGER.debug("RPC2 logout failed after mediaFileFind", exc_info=True)
 
     async def _async_name_motion_clips(
-        self, rpc2: DahuaRpc2Client, channel: int, records: list[dict]
+        self,
+        rpc2: DahuaRpc2Client,
+        channel: int,
+        records: list[dict],
+        known_from: str,
     ) -> None:
         """Ask the recorder who was in its motion clips, and name them (#1316).
 
@@ -7594,7 +7606,7 @@ class DahuaClient:
                 exception,
             )
             return
-        name_motion_clips(records, detections)
+        name_motion_clips(records, detections, known_from)
 
     async def async_find_clip_stills(
         self, channel: int, start_time: str, end_time: str

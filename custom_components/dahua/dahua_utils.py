@@ -1229,15 +1229,19 @@ _SEEN_BEFORE_CLIP = timedelta(seconds=15)
 _DAHUA_TIME = "%Y-%m-%d %H:%M:%S"
 
 
+def _dahua_time(text: str | None) -> datetime | None:
+    """A time as Dahua writes it, or None where it is not one."""
+    try:
+        return datetime.strptime(text, _DAHUA_TIME)
+    except (TypeError, ValueError):
+        return None
+
+
 def _dahua_span(record: dict) -> tuple[datetime, datetime] | None:
     """When a clip or a detection began and ended, or None where it does not say."""
-    try:
-        return (
-            datetime.strptime(record["StartTime"], _DAHUA_TIME),
-            datetime.strptime(record["EndTime"], _DAHUA_TIME),
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
+    start = _dahua_time(record.get("StartTime"))
+    end = _dahua_time(record.get("EndTime"))
+    return None if start is None or end is None else (start, end)
 
 
 def _motion_clips(records: list[dict]) -> list[tuple[datetime, datetime, dict]]:
@@ -1268,7 +1272,9 @@ def smart_motion_window(records: list[dict]) -> tuple[str, str] | None:
     )
 
 
-def name_motion_clips(records: list[dict], detections: list[dict]) -> None:
+def name_motion_clips(
+    records: list[dict], detections: list[dict], known_from: str | None = None
+) -> None:
     """Say person or vehicle on the motion clips that hold one (#1316).
 
     `VideoMotion` in a clip's `Events` gives way to the code for each kind seen
@@ -1279,6 +1285,8 @@ def name_motion_clips(records: list[dict], detections: list[dict]) -> None:
     A clip starts when the event was reported, which is seconds after the person or
     the vehicle came into view. Where the recorder's list says when that was, it is
     put in the clip's `SeenFrom`, and never earlier than the end of the clip before.
+    `known_from` is when the list of clips begins. What was recorded before that is
+    not known, so no clip is taken to start earlier.
     """
     waiting = []
     for detection in detections:
@@ -1288,7 +1296,7 @@ def name_motion_clips(records: list[dict], detections: list[dict]) -> None:
             waiting.append((*span, code))
     waiting.sort(reverse=True)
     running: list[tuple[datetime, datetime, str]] = []
-    before: datetime | None = None
+    before = _dahua_time(known_from)
     for start, end, record in _motion_clips(records):
         # Clips come oldest first, so what ended before this one is done with.
         while waiting and waiting[-1][0] < end:
