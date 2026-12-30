@@ -31,7 +31,11 @@ from homeassistant.components.media_source import (
     PlayMedia,
     Unresolvable,
 )
-from homeassistant.components.stream import ATTR_SETTINGS, create_stream
+from homeassistant.components.stream import (
+    ATTR_SETTINGS,
+    CONF_USE_WALLCLOCK_AS_TIMESTAMPS,
+    create_stream,
+)
 from homeassistant.components.stream import DOMAIN as STREAM_DOMAIN
 
 # The media-browser dialog routes a resolved source to its hls.js player
@@ -53,6 +57,14 @@ from .const import DOMAIN
 from .rpc2 import Rpc2MethodRefused
 
 _LOGGER = logging.getLogger(__package__)
+
+# Ends the identifier of a clip that starts in the recording before its own (#1316).
+# Where a recording follows another, the times a recorder puts on its video can step
+# back: by 0.92 seconds on a DHI-NVR5464, with no footage missing. Home Assistant
+# drops everything until the times have caught up, which plays as a skip. So these
+# clips are timed as they arrive instead. No picture is lost then, but sound comes in
+# bunches and a few pieces of it are dropped, so no other clip is played that way.
+_CROSSES_A_JOIN = "JOIN"
 
 # How many calendar days back to offer. Listed blind, so this is a browse depth,
 # not a query cost: no day is queried until the user opens it.
@@ -192,9 +204,10 @@ class DahuaMediaSource(MediaSource):
     async def async_resolve_media(self, item: MediaSourceItem) -> PlayMedia:
         """Turn a chosen clip into a playable HLS url."""
         parts = (item.identifier or "").split("|")
-        if len(parts) != 5 or parts[0] != "FILE":
+        joined = parts[5:] == [_CROSSES_A_JOIN]
+        if parts[0] != "FILE" or not (len(parts) == 5 or joined):
             raise Unresolvable("Unknown Dahua media item '{0}'".format(item.identifier))
-        _, entry_id, channel_str, start, end = parts
+        _, entry_id, channel_str, start, end = parts[:5]
 
         coordinator = self._coordinator(entry_id, int(channel_str))
         if coordinator is None:
@@ -209,7 +222,8 @@ class DahuaMediaSource(MediaSource):
             start,
             _run_on(end, _run_on_seconds(self.hass)),
         )
-        stream = create_stream(self.hass, url, {}, DynamicStreamSettings())
+        options = {CONF_USE_WALLCLOCK_AS_TIMESTAMPS: True} if joined else {}
+        stream = create_stream(self.hass, url, options, DynamicStreamSettings())
         return PlayMedia(async_play_clip(self.hass, stream), HLS_MIME_THE_DIALOG_PLAYS)
 
     # -- browse -------------------------------------------------------------
@@ -305,12 +319,14 @@ class DahuaMediaSource(MediaSource):
         for record in records:
             start = _to_underscore(str(record["StartTime"]))
             end = _to_underscore(str(record["EndTime"]))
+            plays_from = _to_underscore(_plays_from(record))
+            clip = ["FILE", entry_id, str(channel), plays_from, end]
+            if plays_from != start:
+                clip.append(_CROSSES_A_JOIN)
             children.append(
                 BrowseMediaSource(
                     domain=DOMAIN,
-                    identifier="FILE|{0}|{1}|{2}|{3}".format(
-                        entry_id, channel, _to_underscore(_plays_from(record)), end
-                    ),
+                    identifier="|".join(clip),
                     media_class=MediaClass.VIDEO,
                     media_content_type=MediaType.VIDEO,
                     title=_clip_title(record),

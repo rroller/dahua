@@ -12,7 +12,7 @@ import types
 
 import pytest
 from homeassistant.components.media_player import BrowseError
-from homeassistant.components.stream import ATTR_SETTINGS
+from homeassistant.components.stream import ATTR_SETTINGS, STREAM_OPTIONS_SCHEMA
 from homeassistant.components.stream import DOMAIN as STREAM_DOMAIN
 from homeassistant.components.stream.core import STREAM_SETTINGS_NON_LL_HLS
 
@@ -361,6 +361,55 @@ async def test_the_list_still_shows_when_the_clip_really_ended():
 
     assert day.children[0].title == "13:00:00 - 13:00:03  Event"
     assert day.children[0].identifier.endswith("|2026_10_04_13_00_03")
+
+
+@pytest.mark.parametrize(
+    "seen_from,ending,options",
+    [
+        # From the recording before, so across the join between the two.
+        (
+            "2026-10-04 12:59:50",
+            "|2026_10_04_12_59_50|2026_10_04_14_00_00|JOIN",
+            {"use_wallclock_as_timestamps": True},
+        ),
+        # In view from the very start of the clip, so there is no join.
+        ("2026-10-04 13:00:00", "|2026_10_04_13_00_00|2026_10_04_14_00_00", {}),
+        (None, "|2026_10_04_13_00_00|2026_10_04_14_00_00", {}),
+    ],
+)
+async def test_only_a_clip_that_crosses_a_join_is_timed_as_it_arrives(
+    monkeypatch, seen_from, ending, options
+):
+    """#1316: a recorder's times step back at a join, and a second was skipped."""
+    captured = _patch_stream(monkeypatch)
+    record = {**R2, "SeenFrom": seen_from} if seen_from else R2
+    source = DahuaMediaSource(_Hass(_Entry("e1", [_Coord(records=[record])])))
+
+    day = await source.async_browse_media(_item("DAY|e1|0|2026-10-04"))
+    chosen = day.children[0].identifier
+    await source.async_resolve_media(_item(chosen))
+
+    assert chosen == "FILE|e1|0" + ending
+    assert captured["options"] == options
+    # Home Assistant refuses a setting it does not know, and the clip with it.
+    STREAM_OPTIONS_SCHEMA(captured["options"])
+    start = (seen_from or "2026-10-04 13:00:00").translate(str.maketrans("- :", "___"))
+    assert "starttime={0}&".format(start) in captured["url"]
+    assert captured["url"].endswith("&endtime=2026_10_04_14_00_01")
+
+
+@pytest.mark.parametrize("extra", ["|", "|OTHER", "|JOIN|", "|JOIN|JOIN"])
+async def test_a_clip_with_anything_else_after_it_is_not_known(monkeypatch, extra):
+    captured = _patch_stream(monkeypatch)
+    source = DahuaMediaSource(_Hass(_Entry("e1", [_Coord()])))
+
+    from homeassistant.components.media_source import Unresolvable
+
+    with pytest.raises(Unresolvable):
+        await source.async_resolve_media(
+            _item("FILE|e1|0|2026_10_04_12_00_00|2026_10_04_13_00_00" + extra)
+        )
+    assert captured == {}
 
 
 async def test_resolve_rejects_a_non_file_identifier(monkeypatch):
