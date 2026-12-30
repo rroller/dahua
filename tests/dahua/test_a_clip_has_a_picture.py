@@ -297,7 +297,9 @@ async def test_a_clip_that_starts_early_keeps_the_picture_of_its_own_start():
 
     clips = await _clips(source)
 
-    assert clips[0].identifier == "FILE|E|3|2026_12_27_07_02_30|2026_12_27_07_02_52"
+    assert (
+        clips[0].identifier == "FILE|E|3|2026_12_27_07_02_30|2026_12_27_07_02_52|JOIN"
+    )
     assert clips[0].title.startswith("07:02:30 - 07:02:52")
     assert clips[0].thumbnail == (
         "/api/dahua/clip_thumbnail/E/3/2026_12_27_07_02_40/2026_12_27_07_02_52"
