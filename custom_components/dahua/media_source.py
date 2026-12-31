@@ -17,6 +17,7 @@ Limitations, stated rather than discovered:
   used to list a day follow whatever clock the NVR keeps.
 """
 
+import asyncio
 import logging
 import re
 import time
@@ -52,7 +53,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.dahua import entry_coordinators
 
 from .clip_player import async_play_clip
-from .clip_thumbnail import async_thumbnail_url, still_window, stills_in_order
+from .clip_thumbnail import async_make_picture, async_thumbnail_url, still_window
 from .const import DOMAIN
 from .rpc2 import Rpc2MethodRefused
 
@@ -94,6 +95,10 @@ _CLIP_RUN_ON_SECONDS = 1
 # is run on far enough to reach a keyframe past its end, which shows up to this much
 # of what was recorded after it.
 _CLIP_RUN_ON_SECONDS_WITHOUT_PARTS = 10
+
+# How long a day's clips wait to learn whether their pictures can be fetched. On a
+# DHI-NVR5464 a picture is fetched in a tenth of a second.
+_PICTURE_CHECK_SECONDS = 10
 
 # Dahua recording flags -> a word a person recognises in the browser.
 _FLAG_LABELS = {
@@ -374,7 +379,7 @@ class DahuaMediaSource(MediaSource):
         listed: list[dict],
         records: list[dict],
     ) -> bool:
-        """Whether the device holds a picture for this day's clips (#1316).
+        """Whether the device hands over a picture for this day's clips (#1316).
 
         Asked of the device, once for each list of clips it gave (`listed`, which
         is the same list for as long as `_recordings` keeps it), about the newest
@@ -382,6 +387,9 @@ class DahuaMediaSource(MediaSource):
         draws a clip without one as a film icon, and one whose picture cannot be
         fetched as an empty tile, so offering pictures a device does not keep
         would leave a day of clips looking worse than it does today.
+
+        So one is fetched, not only looked for: a DHI-NVR5216 listed pictures for
+        its clips and then closed the connection on each request for one.
 
         Whatever goes wrong is a no. The clips are still listed.
         """
@@ -401,18 +409,16 @@ class DahuaMediaSource(MediaSource):
         )
         if coordinator is not None and window is not None:
             try:
-                found = bool(
-                    stills_in_order(
-                        await coordinator.client.async_find_clip_stills(
-                            channel, *window
-                        )
+                async with asyncio.timeout(_PICTURE_CHECK_SECONDS):
+                    picture = await async_make_picture(
+                        self.hass, coordinator, channel, window
                     )
-                )
-            except Exception:  # pylint: disable=broad-except
+                found = picture is not None
+            except TimeoutError:
                 _LOGGER.debug(
-                    "Could not ask channel %s for a clip's picture",
+                    "Channel %s gave no clip picture within %s seconds",
                     channel,
-                    exc_info=True,
+                    _PICTURE_CHECK_SECONDS,
                 )
         self._pictures[key] = (listed, found)
         return found

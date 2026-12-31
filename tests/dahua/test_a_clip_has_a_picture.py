@@ -16,6 +16,7 @@ import asyncio
 import io
 import types
 
+import aiohttp
 import pytest
 from homeassistant.setup import async_setup_component
 from PIL import Image
@@ -23,7 +24,11 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dahua import client as client_module
 from custom_components.dahua import clip_thumbnail as ct
-from custom_components.dahua.client import CLIP_STILLS_PER_LOOKUP, DahuaClient
+from custom_components.dahua.client import (
+    CLIP_STILLS_PER_LOOKUP,
+    DahuaClient,
+    ResponseTooLarge,
+)
 from custom_components.dahua.clip_thumbnail import (
     DATA_THUMBNAILS,
     STILLS_TRIED,
@@ -249,9 +254,18 @@ class _Http:
         self.views.append(view)
 
 
-def _browser(records, stills, channel=3, fails=None):
+SOUND = _jpeg(320, 180)
+
+
+def _browser(records, stills, channel=3, fails=None, get=None):
     coord = _Coord(channel=channel, records=records)
     asked = []
+
+    async def hands_over(path):
+        return SOUND
+
+    async def in_executor(job, *args):
+        return job(*args)
 
     async def find(channel_asked, start, end):
         asked.append((channel_asked, start, end))
@@ -265,7 +279,9 @@ def _browser(records, stills, channel=3, fails=None):
 
     coord.client.async_find_clip_stills = find
     coord.client.async_find_recordings = recordings
+    coord.client.async_get_clip_still = get or hands_over
     hass = _Hass(_Entry("E", [coord]))
+    hass.async_add_executor_job = in_executor
     hass.http = _Http()
     return DahuaMediaSource(hass), hass, asked
 
@@ -381,6 +397,86 @@ async def test_a_device_that_fails_the_question_still_lists_its_clips(failure):
         "FILE|E|3|2026_12_27_07_02_40|2026_12_27_07_02_52",
         "FILE|E|3|2026_12_27_06_00_00|2026_12_27_07_00_00",
     ]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # What a DHI-NVR5216 does with every picture it lists.
+        aiohttp.ClientPayloadError("Response payload is not completed"),
+        ResponseTooLarge("675 MB"),
+        TimeoutError(),
+        # Handed over, and nothing a decoder can read.
+        b"Error",
+        SOUND[: len(SOUND) // 2],
+    ],
+)
+async def test_pictures_listed_and_not_handed_over_are_not_offered(answer):
+    got = []
+
+    async def get(path):
+        got.append(path)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    source, hass, asked = _browser([CLIP_NEW, CLIP_OLD], [S40], get=get)
+
+    clips = await _clips(source)
+
+    assert got == [P40]
+    assert len(asked) == 1
+    assert [clip.thumbnail for clip in clips] == [None, None]
+    assert [clip.identifier for clip in clips] == [
+        "FILE|E|3|2026_12_27_07_02_40|2026_12_27_07_02_52",
+        "FILE|E|3|2026_12_27_06_00_00|2026_12_27_07_00_00",
+    ]
+    assert hass.http.views == []
+
+
+async def test_one_broken_picture_does_not_cost_a_day_its_pictures():
+    got = []
+
+    async def get(path):
+        got.append(path)
+        return b"Error" if path == P40 else SOUND
+
+    source, _hass, _asked = _browser([CLIP_NEW], [S40, S41], get=get)
+
+    clips = await _clips(source)
+
+    assert got == [P40, P41]
+    assert clips[0].thumbnail is not None
+
+
+async def test_a_picture_that_never_comes_does_not_hold_up_the_day(monkeypatch):
+    from custom_components.dahua import media_source as ms
+
+    monkeypatch.setattr(ms, "_PICTURE_CHECK_SECONDS", 0.01)
+
+    async def get(path):
+        await asyncio.Event().wait()
+
+    source, _hass, _asked = _browser([CLIP_NEW], [S40], get=get)
+
+    clips = await asyncio.wait_for(_clips(source), 5)
+
+    assert [clip.thumbnail for clip in clips] == [None]
+
+
+async def test_the_picture_is_fetched_once_for_one_list_of_clips():
+    got = []
+
+    async def get(path):
+        got.append(path)
+        return SOUND
+
+    source, _hass, _asked = _browser([CLIP_NEW, CLIP_OLD], [S40], get=get)
+
+    await _clips(source)
+    await _clips(source)
+
+    assert got == [P40]
 
 
 async def test_a_day_with_no_clips_asks_nothing():
@@ -1233,9 +1329,124 @@ async def test_the_picture_is_fetched_by_its_path_with_the_brackets_escaped(came
         (
             "/cgi-bin/RPC_Loadfile/mnt/dvr/2026-12-27/3/dav/07/0/2/62756/"
             "07.02.40-07.02.40%5BR%5D%5B0@0%5D%5B0%5D.jpg",
-            {},
+            {"max_bytes": 20_000_000},
         )
     ]
+
+
+class _Body:
+    """An answer that hands over its parts one by one, and counts them."""
+
+    status = 200
+    headers = {}
+
+    def __init__(self, length, parts):
+        self.content_length = length
+        self.parts = parts
+        self.handed = 0
+        self.closed = False
+        self.content = self
+
+    def raise_for_status(self):
+        pass
+
+    async def iter_chunked(self, _size):
+        for part in self.parts:
+            self.handed += 1
+            yield part
+
+    async def read(self):
+        return b"".join(self.parts)
+
+    def close(self):
+        self.closed = True
+
+
+def _answered(monkeypatch, body):
+    """A client whose device gives this answer, held to ten bytes a picture."""
+
+    async def request(*args, **kwargs):
+        return body
+
+    monkeypatch.setattr(client_module, "CLIP_STILL_MAX_BYTES", 10)
+    session = types.SimpleNamespace(request=request)
+    return DahuaClient("u", "p", "10.0.0.1", 80, 554, session)
+
+
+async def test_an_answer_too_long_for_a_picture_is_not_read(monkeypatch):
+    # What a DHI-NVR5216 announced for one picture.
+    body = _Body(674627584, [b"12345"])
+    client = _answered(monkeypatch, body)
+
+    with pytest.raises(ResponseTooLarge) as raised:
+        await client.async_get_clip_still(P40)
+
+    assert (body.handed, body.closed) == (0, True)
+    # Which file it was is the first thing to ask, so the log has to say.
+    assert "07.02.40-07.02.40%5BR%5D" in str(raised.value)
+    assert "674627584" in str(raised.value)
+
+
+async def test_an_answer_of_no_stated_length_is_dropped_on_passing_the_limit(
+    monkeypatch,
+):
+    body = _Body(None, [b"12345", b"67890", b"1", b"never asked for"])
+    client = _answered(monkeypatch, body)
+
+    with pytest.raises(ResponseTooLarge):
+        await client.async_get_clip_still(P40)
+
+    assert (body.handed, body.closed) == (3, True)
+
+
+@pytest.mark.parametrize("length", [10, None])
+async def test_a_picture_of_exactly_the_limit_is_read_whole(monkeypatch, length):
+    body = _Body(length, [b"12345", b"67890"])
+    client = _answered(monkeypatch, body)
+
+    assert await client.async_get_clip_still(P40) == b"1234567890"
+    assert body.closed
+
+
+async def test_nothing_else_is_held_to_the_limit(monkeypatch):
+    body = _Body(12, [b"123456789012"])
+    client = _answered(monkeypatch, body)
+
+    assert await client.get_bytes("/cgi-bin/snapshot.cgi?channel=1") == b"123456789012"
+
+
+async def test_a_recorder_that_announces_a_whole_recording_as_a_picture(
+    hass, socket_enabled, caplog
+):
+    """A DHI-NVR5216, over a real connection: 675 MB announced, none sent."""
+    asked = []
+
+    async def answer(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        asked.append(head.split(b" ")[1].decode())
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 674627584\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server, aiohttp.ClientSession() as session:
+        device = DahuaClient("u", "p", "127.0.0.1", port, 554, session)
+
+        async def find(channel, start, end):
+            return [S40, S41, S42]
+
+        device.async_find_clip_stills = find
+        coordinator = types.SimpleNamespace(client=device)
+        window = ("2026-12-27 07:02:40", "2026-12-27 07:02:52")
+
+        with caplog.at_level("DEBUG", logger="custom_components.dahua"):
+            made = await ct.async_make_picture(hass, coordinator, 3, window)
+
+    assert made is None
+    # Refused once, and not asked for the next second's as well.
+    assert len(asked) == 1
+    assert "674627584 bytes, and at most 20000000 are read" in caplog.text
 
 
 async def test_a_path_cannot_carry_a_query_of_its_own(camera):

@@ -77,6 +77,16 @@ SMART_MOTION_TIMEOUT_SECONDS = 15
 # wanted: so this is well over the seconds asked about.
 CLIP_STILLS_PER_LOOKUP = 100
 
+# The most that is read as one stored picture (#1316). The largest measured, on a
+# DHI-NVR5464, was 1.4 MB. A DHI-NVR5216 announced 675 MB for one, and what is
+# read is held in memory whole.
+CLIP_STILL_MAX_BYTES = 20_000_000
+
+
+class ResponseTooLarge(Exception):
+    """A device answered with more than what was asked for could be."""
+
+
 # How long before a request's own deadline the RPC2 fallback inside it gives up.
 #
 # The fallback runs inside the request's `asyncio.timeout`, so without a deadline
@@ -7678,10 +7688,12 @@ class DahuaClient:
         `RPC_Loadfile` takes the path as it stands after its own name. The path
         holds square brackets, sent percent-encoded: measured on a DHI-NVR5464,
         `.../07.02.40-07.02.40%5BR%5D%5B0@0%5D%5B0%5D.jpg` answered 200 with the
-        JPEG, 0.7 MB in 0.13 s.
+        JPEG, 0.7 MB in 0.13 s. More than CLIP_STILL_MAX_BYTES is no picture
+        and raises ResponseTooLarge.
         """
         return await self.get_bytes(
-            "/cgi-bin/RPC_Loadfile{0}".format(quote(file_path, safe="/@"))
+            "/cgi-bin/RPC_Loadfile{0}".format(quote(file_path, safe="/@")),
+            max_bytes=CLIP_STILL_MAX_BYTES,
         )
 
     async def async_vto_call(self, room: str) -> dict:
@@ -8299,7 +8311,9 @@ class DahuaClient:
                     # close() rather than read(): drops the body without transferring it
                     response.close()
 
-    async def get_bytes(self, url: str, *, fresh_challenge: bool = False) -> bytes:
+    async def get_bytes(
+        self, url: str, *, fresh_challenge: bool = False, max_bytes: int | None = None
+    ) -> bytes:
         """Get information from the API. This will return the raw response and not process it
 
         `fresh_challenge` sends the request with no credentials and answers
@@ -8312,6 +8326,10 @@ class DahuaClient:
         setting up, and on 3.x its stills and setup still time out while
         curl's are answered in under a second (#1197). It costs a still one
         extra round trip.
+
+        `max_bytes` raises ResponseTooLarge for a longer answer: before any of
+        it is read where the device says how long it is, and on passing the
+        limit where it does not.
         """
         # The slot is taken before the clock starts, so this timeout is the
         # device's and MAX_QUEUE_WAIT_SECONDS is the queue's.
@@ -8330,7 +8348,24 @@ class DahuaClient:
                 )
                 response.raise_for_status()
 
-                return await response.read()
+                if max_bytes is None:
+                    return await response.read()
+                if (response.content_length or 0) > max_bytes:
+                    raise ResponseTooLarge(
+                        "{0} is {1} bytes, and at most {2} are read".format(
+                            url, response.content_length, max_bytes
+                        )
+                    )
+                body = bytearray()
+                async for part in response.content.iter_chunked(65536):
+                    body += part
+                    if len(body) > max_bytes:
+                        raise ResponseTooLarge(
+                            "{0} is over the {1} bytes that are read".format(
+                                url, max_bytes
+                            )
+                        )
+                return bytes(body)
             finally:
                 if response is not None:
                     response.close()
