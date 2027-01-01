@@ -402,7 +402,7 @@ async def test_a_device_that_fails_the_question_still_lists_its_clips(failure):
 @pytest.mark.parametrize(
     "answer",
     [
-        # What a DHI-NVR5216 does with every picture it lists.
+        # The connection closed with nothing sent.
         aiohttp.ClientPayloadError("Response payload is not completed"),
         ResponseTooLarge("675 MB"),
         TimeoutError(),
@@ -1373,18 +1373,47 @@ def _answered(monkeypatch, body):
     return DahuaClient("u", "p", "10.0.0.1", 80, 554, session)
 
 
-async def test_an_answer_too_long_for_a_picture_is_not_read(monkeypatch):
-    # What a DHI-NVR5216 announced for one picture.
-    body = _Body(674627584, [b"12345"])
+@pytest.mark.parametrize("parts", [[b"DHII", b"5"], [b"D"], [b"\xff", b"\xd9"]])
+async def test_an_answer_too_long_and_no_picture_is_dropped_at_its_start(
+    monkeypatch, parts
+):
+    # A device that means the size it gives is sending a recording.
+    body = _Body(674627584, [*parts, b"never asked for"])
     client = _answered(monkeypatch, body)
 
     with pytest.raises(ResponseTooLarge) as raised:
         await client.async_get_clip_still(P40)
 
-    assert (body.handed, body.closed) == (0, True)
+    told_at = 2 if parts[0] == b"\xff" else 1
+    assert (body.handed, body.closed) == (told_at, True)
     # Which file it was is the first thing to ask, so the log has to say.
     assert "07.02.40-07.02.40%5BR%5D" in str(raised.value)
     assert "674627584" in str(raised.value)
+
+
+async def test_a_picture_announced_too_long_is_still_held_to_the_limit(monkeypatch):
+    body = _Body(674627584, [b"\xff\xd812345", b"6789", b"never asked for"])
+    client = _answered(monkeypatch, body)
+
+    with pytest.raises(ResponseTooLarge):
+        await client.async_get_clip_still(P40)
+
+    assert (body.handed, body.closed) == (2, True)
+
+
+async def test_a_picture_whose_first_byte_comes_alone_is_read(monkeypatch):
+    body = _Body(674627584, [b"\xff", b"\xd8", b"345"])
+    client = _answered(monkeypatch, body)
+
+    assert await client.async_get_clip_still(P40) == b"\xff\xd8345"
+
+
+async def test_an_answer_of_a_believable_size_need_not_be_a_picture(monkeypatch):
+    """It is returned, so the decoder passes over it for the next second's."""
+    body = _Body(5, [b"Error"])
+    client = _answered(monkeypatch, body)
+
+    assert await client.async_get_clip_still(P40) == b"Error"
 
 
 async def test_an_answer_of_no_stated_length_is_dropped_on_passing_the_limit(
@@ -1415,16 +1444,21 @@ async def test_nothing_else_is_held_to_the_limit(monkeypatch):
     assert await client.get_bytes("/cgi-bin/snapshot.cgi?channel=1") == b"123456789012"
 
 
-async def test_a_recorder_that_announces_a_whole_recording_as_a_picture(
-    hass, socket_enabled, caplog
-):
-    """A DHI-NVR5216, over a real connection: 675 MB announced, none sent."""
+async def _picture_from(hass, sent, announced=133103616):
+    """Make a clip's picture from a real connection that ends after `sent`.
+
+    `sent` is one answer a request, the last repeated. Returns the picture and
+    how many were asked for.
+    """
     asked = []
 
     async def answer(reader, writer):
-        head = await reader.readuntil(b"\r\n\r\n")
-        asked.append(head.split(b" ")[1].decode())
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 674627584\r\n\r\n")
+        await reader.readuntil(b"\r\n\r\n")
+        body = sent[min(len(asked), len(sent) - 1)]
+        asked.append(body)
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % announced + body
+        )
         await writer.drain()
         writer.close()
 
@@ -1439,14 +1473,69 @@ async def test_a_recorder_that_announces_a_whole_recording_as_a_picture(
         device.async_find_clip_stills = find
         coordinator = types.SimpleNamespace(client=device)
         window = ("2026-12-27 07:02:40", "2026-12-27 07:02:52")
+        made = await ct.async_make_picture(hass, coordinator, 3, window)
+    return made, len(asked)
 
-        with caplog.at_level("DEBUG", logger="custom_components.dahua"):
-            made = await ct.async_make_picture(hass, coordinator, 3, window)
+
+@pytest.mark.parametrize(
+    "announced",
+    [
+        133103616,
+        # Wrong, and small enough to be believed.
+        15_000_000,
+    ],
+)
+async def test_a_recorder_that_announces_the_wrong_size_for_a_picture(
+    hass, socket_enabled, announced
+):
+    """A DHI-NVR5216-16P-4KS2E: 133 MB announced, the whole picture sent."""
+    made, asked = await _picture_from(hass, [SOUND], announced)
+
+    assert made == ct.scaled_jpeg(SOUND)
+    assert made is not None
+    assert asked == 1
+
+
+async def test_a_picture_cut_off_is_passed_over_for_the_next(hass, socket_enabled):
+    made, asked = await _picture_from(hass, [SOUND[: len(SOUND) // 2], SOUND])
+
+    assert made == ct.scaled_jpeg(SOUND)
+    assert asked == 2
+
+
+async def test_a_picture_cut_off_every_time_is_never_shown(hass, socket_enabled):
+    made, asked = await _picture_from(hass, [SOUND[: len(SOUND) // 2]])
+
+    assert (made, asked) == (None, ct.STILLS_TRIED)
+
+
+async def test_a_recorder_that_announces_a_picture_and_sends_nothing(
+    hass, socket_enabled, caplog
+):
+    with caplog.at_level("DEBUG", logger="custom_components.dahua"):
+        made, asked = await _picture_from(hass, [b""])
 
     assert made is None
-    # Refused once, and not asked for the next second's as well.
-    assert len(asked) == 1
-    assert "674627584 bytes, and at most 20000000 are read" in caplog.text
+    # Given up on once, and not asked for the next second's as well.
+    assert asked == 1
+    assert "No picture for a clip on channel 3" in caplog.text
+
+
+async def test_nothing_else_is_returned_cut_short(socket_enabled):
+    """Only a picture has a decoder after it to say that it is whole."""
+
+    async def answer(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nhalf")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server, aiohttp.ClientSession() as session:
+        device = DahuaClient("u", "p", "127.0.0.1", port, 554, session)
+        with pytest.raises(aiohttp.ClientPayloadError):
+            await device.get_bytes("/cgi-bin/snapshot.cgi?channel=1")
 
 
 async def test_a_path_cannot_carry_a_query_of_its_own(camera):

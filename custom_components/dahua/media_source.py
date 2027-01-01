@@ -388,8 +388,8 @@ class DahuaMediaSource(MediaSource):
         fetched as an empty tile, so offering pictures a device does not keep
         would leave a day of clips looking worse than it does today.
 
-        So one is fetched, not only looked for: a DHI-NVR5216 listed pictures for
-        its clips and then closed the connection on each request for one.
+        So one is fetched, not only looked for: a device can list a picture and
+        still not hand over one that can be shown.
 
         Whatever goes wrong is a no. The clips are still listed.
         """

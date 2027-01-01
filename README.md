@@ -874,6 +874,10 @@ What this integration cannot do, as distinct from the bugs and firmware quirks u
   works depends on whether its firmware still serves the local API — see
   [If it will not connect](#if-it-will-not-connect).
 
+* **Some Dahua recorder firmware announces the wrong size for a stored picture.** Asked for one of the still pictures it keeps beside its footage, the recorder says it is sending far more than it does, then sends the whole picture and closes the connection. Measured on a DHI-NVR5216-16P-4KS2E on 4.002.0000000.8.R, build 2024-10-30: 133 MB announced for a picture of 1.4 MB, the same each time ([#1316](https://github.com/rroller/dahua/issues/1316)). That was the newest firmware found for the model in January 2027. A DHI-NVR5464 on 4.005.0000000.3.R, asked the same way, announces the right size.
+
+  The fault is in the recorder's firmware, and there is no setting for it. The integration works around it for the pictures in the media browser, by reading what arrives instead of believing the size. Anything else that downloads these pictures, a browser or a script, may wait for the rest or report a failed download although the picture is complete.
+
 * IPC-D2B20-ZS doesn't work. Needs a [wrapper](https://gist.github.com/gxfxyz/48072a72be3a169bc43549e676713201), [7](https://github.com/bp2008/DahuaSunriseSunset/issues/7#issuecomment-829513144), [8](https://github.com/mcw0/Tools/issues/8#issuecomment-830669237)
 * **Versions between 0.9.84 and 0.9.92 could leave the illuminator switched on in a profile you are not using.** In that window the illuminator wrote to the wrong day/night profile on some cameras ([#605](https://github.com/rroller/dahua/issues/605), [#582](https://github.com/rroller/dahua/issues/582)); which versions affected you depends on the camera, and 0.9.93 fixed the write for both kinds. It does not undo what the earlier versions wrote. If you turned the illuminator on during that window, `Lighting_V2[<channel>][0][0].Mode` may still be `Manual` on the Day profile.
 
@@ -1240,7 +1244,8 @@ Each clip is listed with a picture of what it holds, where the device keeps stil
 pictures beside its footage: a DHI-NVR5464 was measured to keep one for every second
 it records. The picture is the first at or after the clip's start, fetched from the
 device when the clip scrolls into view and shown small. A device that keeps no
-pictures lists its clips as before, with an icon.
+pictures lists its clips as before, with an icon. Some recorder firmware announces the
+wrong size for a picture, which is worked around: see [Known Issues](#known-issues).
 
 An event clip says what it was recorded for. Some recorders store only "motion" for a
 person or a vehicle; where such a recorder also keeps its own list of the people and
