@@ -160,6 +160,25 @@ def async_forget_entry(hass: HomeAssistant, entry_id: str) -> None:
     hass.data.get(DATA_THUMBNAIL_ENTRIES, set()).discard(entry_id)
 
 
+async def async_make_picture(
+    hass: HomeAssistant, coordinator, channel: int, window: tuple[str, str]
+) -> bytes | None:
+    """Find, fetch and shrink a clip's picture. None where the device gives none."""
+    client = coordinator.client
+    try:
+        records = await client.async_find_clip_stills(channel, *window)
+        for path in stills_in_order(records)[:STILLS_TRIED]:
+            data = await client.async_get_clip_still(path)
+            body = await hass.async_add_executor_job(scaled_jpeg, data)
+            if body is not None:
+                return body
+    except Exception:  # pylint: disable=broad-except
+        # A picture is decoration. Whatever the device did, the clip is
+        # still listed and still plays.
+        _LOGGER.debug("No picture for a clip on channel %s", channel, exc_info=True)
+    return None
+
+
 def picture_tag(body: bytes) -> str:
     """What names a picture to a browser that already holds one."""
     return hashlib.sha256(body).hexdigest()[:32]
@@ -219,7 +238,9 @@ class DahuaClipThumbnailView(HomeAssistantView):
         if coordinator is None:
             raise web.HTTPNotFound
         if held is None:
-            body = await self._async_make(coordinator, int(channel), window)
+            body = await async_make_picture(
+                self.hass, coordinator, int(channel), window
+            )
             # The entry can be reloaded while the device is answering. What
             # came back then is the old camera's, and is neither kept nor shown.
             if (
@@ -247,20 +268,3 @@ class DahuaClipThumbnailView(HomeAssistantView):
         response.etag = tag
         response.headers["Cache-Control"] = "private, no-cache"
         return response
-
-    async def _async_make(
-        self, coordinator, channel: int, window: tuple[str, str]
-    ) -> bytes | None:
-        client = coordinator.client
-        try:
-            records = await client.async_find_clip_stills(channel, *window)
-            for path in stills_in_order(records)[:STILLS_TRIED]:
-                data = await client.async_get_clip_still(path)
-                body = await self.hass.async_add_executor_job(scaled_jpeg, data)
-                if body is not None:
-                    return body
-        except Exception:  # pylint: disable=broad-except
-            # A picture is decoration. Whatever the device did, the clip is
-            # still listed and still plays.
-            _LOGGER.debug("No picture for a clip on channel %s", channel, exc_info=True)
-        return None
