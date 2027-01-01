@@ -405,6 +405,13 @@ a device that does not answer leaves the numbering alone rather than guessing
   files read (`FIND_RECORDINGS_MAX_FILES`) and stops on a page with
   nothing new, never by a page count: short pages made a 50-page limit drop
   the newest 200 of 600 files.
+- **A recorder can announce the wrong size for a stored picture.** A
+  DHI-NVR5216-16P-4KS2E on 4.002.0000000.8.R answers `RPC_Loadfile` for a
+  1.4 MB JPEG with a `Content-Length` of 133 MB, sends the picture and closes
+  (#1316). It is a firmware fault: a DHI-NVR5464 asked the same way announces
+  the right size. So `_read_still` counts what arrives, takes an early close as
+  the end, and leaves it to the decoder to refuse a cut picture. Do not put back
+  a check on the announced size.
 - The siren turns itself off after 10 to 15 seconds. That is the hardware.
 
 ## Custom Instructions

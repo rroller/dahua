@@ -78,13 +78,59 @@ SMART_MOTION_TIMEOUT_SECONDS = 15
 CLIP_STILLS_PER_LOOKUP = 100
 
 # The most that is read as one stored picture (#1316). The largest measured, on a
-# DHI-NVR5464, was 1.4 MB. A DHI-NVR5216 announced 675 MB for one, and what is
-# read is held in memory whole.
+# DHI-NVR5464, was 1.4 MB, and what is read is held in memory whole. Counted on
+# what arrives, never on what the device announces: see `_read_still`.
 CLIP_STILL_MAX_BYTES = 20_000_000
+
+# What every JPEG begins with.
+JPEG_START = b"\xff\xd8"
 
 
 class ResponseTooLarge(Exception):
     """A device answered with more than what was asked for could be."""
+
+
+async def _read_still(
+    response: aiohttp.ClientResponse, url: str, max_bytes: int
+) -> bytes:
+    """Read a stored picture, whatever size the device announces for it (#1316).
+
+    A DHI-NVR5216-16P-4KS2E on 4.002.0000000.8.R, build 2024-10-30, announced
+    133,103,616 bytes for a picture, sent the 1,447,751 it has and closed the
+    connection: ten downloads of two pictures, each the same size every time and
+    each opening as a picture. aiohttp reports that close as a ClientPayloadError,
+    after handing over what came, so what came is returned. Whether it is a whole
+    picture is for the decoder to say: one that was cut off does not decode.
+
+    An answer announced as longer than `max_bytes` has to begin as a JPEG, or it
+    is dropped at its first bytes: a device that means the size it gives is
+    sending a recording. Any answer is dropped on passing `max_bytes`.
+    """
+    announced = response.content_length or 0
+    body = bytearray()
+    try:
+        async for part in response.content.iter_chunked(65536):
+            body += part
+            if announced > max_bytes and not body.startswith(JPEG_START[: len(body)]):
+                raise ResponseTooLarge(
+                    "{0} is {1} bytes and no picture, and at most {2} are read".format(
+                        url, announced, max_bytes
+                    )
+                )
+            if len(body) > max_bytes:
+                raise ResponseTooLarge(
+                    "{0} is over the {1} bytes that are read".format(url, max_bytes)
+                )
+    except aiohttp.ClientPayloadError:
+        if not body:
+            raise
+        _LOGGER.debug(
+            "%s was announced as %s bytes and ended after %s",
+            url,
+            announced,
+            len(body),
+        )
+    return bytes(body)
 
 
 # How long before a request's own deadline the RPC2 fallback inside it gives up.
@@ -7689,7 +7735,8 @@ class DahuaClient:
         holds square brackets, sent percent-encoded: measured on a DHI-NVR5464,
         `.../07.02.40-07.02.40%5BR%5D%5B0@0%5D%5B0%5D.jpg` answered 200 with the
         JPEG, 0.7 MB in 0.13 s. More than CLIP_STILL_MAX_BYTES is no picture
-        and raises ResponseTooLarge.
+        and raises ResponseTooLarge. The size announced is not believed: see
+        `_read_still`, which also says why this may return part of a picture.
         """
         return await self.get_bytes(
             "/cgi-bin/RPC_Loadfile{0}".format(quote(file_path, safe="/@")),
@@ -8327,9 +8374,9 @@ class DahuaClient:
         curl's are answered in under a second (#1197). It costs a still one
         extra round trip.
 
-        `max_bytes` raises ResponseTooLarge for a longer answer: before any of
-        it is read where the device says how long it is, and on passing the
-        limit where it does not.
+        `max_bytes` is for a stored picture, read by `_read_still`: it raises
+        ResponseTooLarge for a longer answer, and returns what came where the
+        device closes before the size it announced.
         """
         # The slot is taken before the clock starts, so this timeout is the
         # device's and MAX_QUEUE_WAIT_SECONDS is the queue's.
@@ -8350,22 +8397,7 @@ class DahuaClient:
 
                 if max_bytes is None:
                     return await response.read()
-                if (response.content_length or 0) > max_bytes:
-                    raise ResponseTooLarge(
-                        "{0} is {1} bytes, and at most {2} are read".format(
-                            url, response.content_length, max_bytes
-                        )
-                    )
-                body = bytearray()
-                async for part in response.content.iter_chunked(65536):
-                    body += part
-                    if len(body) > max_bytes:
-                        raise ResponseTooLarge(
-                            "{0} is over the {1} bytes that are read".format(
-                                url, max_bytes
-                            )
-                        )
-                return bytes(body)
+                return await _read_still(response, url, max_bytes)
             finally:
                 if response is not None:
                     response.close()
