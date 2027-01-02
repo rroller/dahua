@@ -321,6 +321,7 @@ class DahuaMediaSource(MediaSource):
         ]
         pictures = await self._has_pictures(entry_id, channel, day, listed, records)
         children = []
+        seen: set[str] = set()
         for record in records:
             start = _to_underscore(str(record["StartTime"]))
             end = _to_underscore(str(record["EndTime"]))
@@ -328,10 +329,15 @@ class DahuaMediaSource(MediaSource):
             clip = ["FILE", entry_id, str(channel), plays_from, end]
             if plays_from != start:
                 clip.append(_CROSSES_A_JOIN)
+            # Different files can resolve to the same playable clip (#1324).
+            identifier = "|".join(clip)
+            if identifier in seen:
+                continue
+            seen.add(identifier)
             children.append(
                 BrowseMediaSource(
                     domain=DOMAIN,
-                    identifier="|".join(clip),
+                    identifier=identifier,
                     media_class=MediaClass.VIDEO,
                     media_content_type=MediaType.VIDEO,
                     title=_clip_title(record),
