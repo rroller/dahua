@@ -1629,19 +1629,38 @@ def _pop_complete_multipart_part(buffer: bytes, boundary: bytes):
     if header_end == -1:
         header_end = buffer.find(b"\n\n", len(boundary), part_limit)
         separator_len = 2
-    if header_end == -1:
-        # No separator anywhere in this part. If the next boundary is already
-        # here the part is malformed and the framing is the only thing left
-        # to trust, so it is delivered whole and the reader makes what it can
-        # of it -- a heartbeat carries no Code and is dropped. Otherwise the
-        # headers may simply still be arriving.
-        if next_boundary != -1:
-            return buffer[:next_boundary], buffer[next_boundary:]
-        return None, buffer
 
-    payload_start = header_end + separator_len
+    if header_end != -1:
+        header_bytes = buffer[len(boundary) : header_end]
+        payload_start = header_end + separator_len
+    else:
+        # Some devices (e.g. IPC-HFW5421E-Z, IPC-HFW4421E) omit the blank
+        # separator line after headers. Scan header lines (`Name: value`) up
+        # to part_limit so Content-Length can still locate the payload without
+        # waiting for next_boundary.
+        pos = len(boundary)
+        if buffer[pos : pos + 2] == b"\r\n":
+            pos += 2
+        elif buffer[pos : pos + 1] == b"\n":
+            pos += 1
+        header_start = pos
+        while pos < part_limit:
+            nl = buffer.find(b"\n", pos, part_limit)
+            if nl == -1:
+                break
+            line = buffer[pos:nl].rstrip(b"\r")
+            if b":" not in line:
+                break
+            pos = nl + 1
+        if pos == header_start:
+            if next_boundary != -1:
+                return buffer[:next_boundary], buffer[next_boundary:]
+            return None, buffer
+        header_bytes = buffer[header_start:pos]
+        payload_start = pos
+
     content_length = None
-    for line in buffer[len(boundary) : header_end].splitlines():
+    for line in header_bytes.splitlines():
         name, separator, value = line.partition(b":")
         if separator and name.strip().lower() == b"content-length":
             try:
