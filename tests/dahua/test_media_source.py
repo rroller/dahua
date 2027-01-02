@@ -235,6 +235,25 @@ async def test_a_day_lists_clips_from_the_finder():
     assert first.can_expand is False
 
 
+async def test_a_day_lists_each_playable_clip_once():
+    """#1324: two files can give the browser the same clip identifier."""
+    other_file = {**R2, "FilePath": "/mnt/dvr/c.dav"}
+    shorter = {**R2, "EndTime": "2026-10-04 13:59:59"}
+    earlier = {**R2, "StartTime": "2026-10-04 12:59:59"}
+    joined = {**R2, "FilePath": "/mnt/dvr/d.dav", "SeenFrom": earlier["StartTime"]}
+    coord = _Coord(records=[R2, shorter, other_file, joined, earlier])
+    source = DahuaMediaSource(_Hass(_Entry("e1", [coord])))
+
+    clips = await source.async_browse_media(_item("DAY|e1|0|2026-10-04"))
+
+    assert [child.identifier for child in clips.children] == [
+        "FILE|e1|0|2026_10_04_13_00_00|2026_10_04_14_00_00",
+        "FILE|e1|0|2026_10_04_13_00_00|2026_10_04_13_59_59",
+        "FILE|e1|0|2026_10_04_12_59_59|2026_10_04_14_00_00|JOIN",
+        "FILE|e1|0|2026_10_04_12_59_59|2026_10_04_14_00_00",
+    ]
+
+
 async def test_a_day_is_cached_so_a_re_browse_does_not_re_query():
     coord = _Coord(channel=0, records=[R1])
     source = DahuaMediaSource(_Hass(_Entry("e1", [coord])))
